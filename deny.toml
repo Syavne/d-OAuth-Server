@@ -19,6 +19,7 @@ yanked = "deny"
 ignore = [
   { id = "RUSTSEC-2026-0374", reason = "unmaintained (no safe upgrade); basic-toml is a compile-time-only dep of the askama_derive proc macro, never in the runtime graph" },
   { id = "RUSTSEC-2026-0440", reason = "unmaintained (no safe upgrade); astral-tokio-tar is a testcontainers-only dev dependency for lifecycle tests, never in the runtime graph; drop when testcontainers migrates off it" },
+  { id = "RUSTSEC-2026-0543", reason = "unmaintained (no safe upgrade); chrono is reached only through the oauth2 dev-dependency used by the tests, never in the runtime graph; drop when oauth2 migrates off it" },
 ]
 
 [bans]

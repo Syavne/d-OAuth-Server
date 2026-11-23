@@ -426,6 +426,14 @@ jobs:
           # One restore for fourteen matrix jobs: they run in parallel and the
           # first writer wins the key anyway.
           save-if: false
+      # Never depend on `fuzz-build`'s restored `~/.cargo/bin` for the binary:
+      # the two jobs start together, the cache is written in `fuzz-build`'s
+      # post-job step minutes later, and a cold or expired entry leaves `cargo
+      # fuzz` missing (exit 101: "no such command: fuzz"). Install it here.
+      - name: Install cargo-fuzz (nightly, per fuzz/rust-toolchain.toml)
+        uses: taiki-e/install-action@ab6895351a88b908e96a4697860d4ffea5e57dbe # v2
+        with:
+          tool: cargo-fuzz
       # `uses` steps resolve paths from the workspace root, not the job's
       # `working-directory`; keep the fuzz/ prefix explicit.
       - name: Restore corpus for ${{ matrix.target }}
@@ -461,6 +469,18 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      # `cargo mutants` queues every mutant in `.cargo/mutants.toml`'s scope
+      # (155 as of the 2026-11-22 run) and could not finish that set inside a
+      # single 60-minute job: it was cancelled at the timeout on both the
+      # 2026-11-15 and 2026-11-22 schedules. Four shards hold the same budget
+      # per job with the queue divided four ways, so a shard that overruns is
+      # a quarter of the work, not the whole set. The numerator is zero-based
+      # (`4/4` selects nothing); `cargo mutants --list --shard k/4` shows the
+      # split: 39, 39, 39, 38.
+      matrix:
+        shard: ["0/4", "1/4", "2/4", "3/4"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
@@ -480,8 +500,8 @@ jobs:
         uses: taiki-e/install-action@ab6895351a88b908e96a4697860d4ffea5e57dbe # v2
         with:
           tool: nextest
-      - name: Budgeted mutation run (see .cargo/mutants.toml)
-        run: cargo mutants --timeout 1800 --test-tool nextest
+      - name: Budgeted mutation run, shard ${{ matrix.shard }} (see .cargo/mutants.toml)
+        run: cargo mutants --shard ${{ matrix.shard }} --timeout 1800 --test-tool nextest
 
   miri:
     name: miri

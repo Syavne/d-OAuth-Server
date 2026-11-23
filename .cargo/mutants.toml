@@ -2,10 +2,12 @@
 #
 # Scoped to the pure, container-free security modules so the weekly CI leg
 # needs no Docker: scope parsing, redirect matching, PKCE, and the token
-# primitives. The time budget lives in CI (`.github/workflows/ci.yml` runs
-# `cargo mutants --timeout 1800 --test-tool nextest` with a 60-minute step
-# backstop). Task 43 scopes `--file <module>` runs over the
-# security-critical modules against the fast test subset.
+# primitives. The time budget lives in CI: `.github/workflows/ci.yml` runs
+# `cargo mutants --shard <k>/4 --timeout 1800 --test-tool nextest` as four
+# parallel matrix shards, each with a 60-minute job backstop, because the
+# whole queue (155 mutants) overran a single 60-minute job. Task 43 scopes
+# `--file <module>` runs over the security-critical modules against the fast
+# test subset.
 examine_globs = [
   "src/crypto/ct.rs",
   "src/crypto/pkce.rs",
