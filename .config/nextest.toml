@@ -6,6 +6,12 @@ heavy-e2e = { max-threads = 2 }
 # cannot be handed the same port.
 redis-fixtures = { max-threads = 1 }
 
+# `state::tests_topology` starts a Postgres container plus a Redis single,
+# Sentinel, or Cluster container per test. Several at once can exhaust a
+# runner's memory and leave a container exiting before its startup log line
+# (`WaitLog(EndOfStream)`), so serialize them.
+container-fixtures = { max-threads = 1 }
+
 [[profile.default.overrides]]
 filter = 'binary(e2e_grants) | binary(e2e_abuse)'
 test-group = 'heavy-e2e'
@@ -13,3 +19,7 @@ test-group = 'heavy-e2e'
 [[profile.default.overrides]]
 filter = 'binary(topology)'
 test-group = 'redis-fixtures'
+
+[[profile.default.overrides]]
+filter = 'test(state::tests_topology)'
+test-group = 'container-fixtures'

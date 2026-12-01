@@ -16,7 +16,7 @@ use d_oauth::{
   error::{AppError, OAuthErrorCode},
   protocol::scope::{
     MAX_SCOPE_COUNT, MAX_SCOPE_NAME_LEN, MAX_SCOPE_TOTAL_LEN, ScopeInput, ScopeSet,
-    effective_scope, narrow_on_refresh, refresh_scopes,
+    effective_scope, is_user_bound_grant, narrow_on_refresh, refresh_scopes,
   },
 };
 use proptest::prelude::*;
@@ -300,6 +300,40 @@ fn scope_refresh_enforces_current_entitlements() -> TestResult {
     .render(),
     "read"
   );
+  Ok(())
+}
+
+#[test]
+fn scope_caps_and_accessors_hold_at_the_exact_boundary() -> TestResult {
+  // Count cap: exactly MAX_SCOPE_COUNT parses, one more is rejected.
+  let at_count: Vec<String> = (0..MAX_SCOPE_COUNT).map(|i| format!("s{i}")).collect();
+  let set = ScopeSet::from_names(&at_count)?;
+  assert_eq!(set.len(), MAX_SCOPE_COUNT);
+  assert!(!set.is_empty());
+  let over_count: Vec<String> = (0..=MAX_SCOPE_COUNT).map(|i| format!("s{i}")).collect();
+  assert!(is_invalid_scope(ScopeSet::from_names(&over_count)));
+
+  // Name cap: exactly MAX_SCOPE_NAME_LEN bytes parses; one more is rejected.
+  assert_eq!(ScopeSet::parse(&"y".repeat(MAX_SCOPE_NAME_LEN))?.len(), 1);
+  assert!(is_invalid_scope(ScopeSet::parse(
+    &"y".repeat(MAX_SCOPE_NAME_LEN + 1)
+  )));
+
+  // Total cap: the raw parameter is what `parse` caps. A dedup-heavy value of
+  // exactly MAX_SCOPE_TOTAL_LEN bytes is accepted; one byte more is rejected.
+  let at_total = format!("{}aa", "a ".repeat(MAX_SCOPE_TOTAL_LEN / 2 - 1));
+  assert_eq!(at_total.len(), MAX_SCOPE_TOTAL_LEN);
+  assert_eq!(ScopeSet::parse(&at_total)?.render(), "a aa");
+  let over_total = format!("{}a", "a ".repeat(MAX_SCOPE_TOTAL_LEN / 2));
+  assert_eq!(over_total.len(), MAX_SCOPE_TOTAL_LEN + 1);
+  assert!(is_invalid_scope(ScopeSet::parse(&over_total)));
+
+  // The grant kind decides whether the user term applies.
+  assert!(is_user_bound_grant(GrantKind::AuthorizationCode));
+  assert!(is_user_bound_grant(GrantKind::DeviceCode));
+  assert!(is_user_bound_grant(GrantKind::RefreshToken));
+  assert!(!is_user_bound_grant(GrantKind::ClientCredentials));
+  assert!(!is_user_bound_grant(GrantKind::TokenExchange));
   Ok(())
 }
 

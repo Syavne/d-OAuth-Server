@@ -187,6 +187,11 @@ While the version stays below `1.0.0`, a minor bump may carry a breaking change.
 
 ### Security
 
+- `cookie` moved to 0.18.3, clearing RUSTSEC-2026-0594 (a `Key` nonce-reuse
+  hazard after `fork`, reached through `axum-extra`'s cookie feature) from
+  `cargo audit` and `cargo deny`.
+- `curve25519-dalek` moved to 5.1.0, clearing RUSTSEC-2026-0620 (an AVX-512
+  scalar-multiplication arithmetic bug) from the `ed25519-dalek` path.
 - The JOSE crypto stack moved to jsonwebtoken 12, p256 0.14, and
   ed25519-dalek 3, which carry the fixed RustCrypto chain (rsa 0.10,
   crypto-bigint >=0.7.6). The RUSTSEC-2023-0071 (rsa Marvin timing) and

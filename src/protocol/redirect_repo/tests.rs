@@ -1,6 +1,8 @@
 //! Tests for `redirect_uri` matching (RFC 3986 §6.2.1 / RFC 8252 §7.3).
 
-use super::{RedirectDecision, is_valid_redirect_scheme, match_redirect_uri};
+use super::{
+  RedirectDecision, is_valid_redirect_scheme, is_valid_scheme, match_redirect_uri, parse_uri,
+};
 
 #[test]
 fn redirect_uri_exact_string_match_is_accepted() {
@@ -287,4 +289,34 @@ fn redirect_uri_private_scheme_dot_check_leaves_https_and_loopback_unchanged() {
   assert!(is_valid_redirect_scheme("com.example.app:/cb"));
   assert!(!is_valid_redirect_scheme("myapp:/"));
   assert!(!is_valid_redirect_scheme("myapp:/cb"));
+}
+
+#[test]
+fn redirect_uri_userinfo_is_parsed_separately_from_host() {
+  let parsed = parse_uri("https://user:pass@client.example.test/cb?x=1#frag");
+  assert_eq!(
+    parsed.as_ref().map(|parts| (
+      parts.userinfo,
+      parts.host,
+      parts.path,
+      parts.query,
+      parts.fragment
+    )),
+    Some((
+      Some("user:pass"),
+      "client.example.test",
+      "/cb",
+      Some("x=1"),
+      Some("frag")
+    ))
+  );
+}
+
+#[test]
+fn redirect_uri_scheme_grammar_is_rfc3986() {
+  assert!(is_valid_scheme("https"));
+  assert!(is_valid_scheme("a+b.c-d"));
+  assert!(!is_valid_scheme(""));
+  assert!(!is_valid_scheme("1http"));
+  assert!(!is_valid_scheme("ht!tp"));
 }

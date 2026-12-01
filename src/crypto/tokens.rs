@@ -441,4 +441,39 @@ mod crypto_tests {
     assert_eq!(parsed, first);
     Ok(())
   }
+
+  #[test]
+  fn crypto_hmac_key_normalises_at_the_block_boundary() {
+    // RFC 2104 §2: a pepper of exactly the SHA-256 block width is used
+    // verbatim; only a longer one is hashed. Pin the boundary so `>` versus
+    // `>=`/`==` cannot silently change every stored digest.
+    let exact = [0x5au8; HMAC_BLOCK_BYTES];
+    let normalised = hmac_key(&exact);
+    assert_eq!(&normalised[..], &exact[..]);
+
+    let short = [0x5au8; HMAC_BLOCK_BYTES - 1];
+    let mut zero_padded = [0u8; HMAC_BLOCK_BYTES];
+    zero_padded[..short.len()].copy_from_slice(&short);
+    let padded = hmac_key(&short);
+    assert_eq!(&padded[..], &zero_padded[..]);
+
+    let long = [0x5au8; HMAC_BLOCK_BYTES + 1];
+    let digest = Sha256::digest(long);
+    let mut hashed = [0u8; HMAC_BLOCK_BYTES];
+    hashed[..digest.len()].copy_from_slice(&digest);
+    let normalised = hmac_key(&long);
+    assert_eq!(&normalised[..], &hashed[..]);
+  }
+
+  #[test]
+  fn crypto_numeric_key_id_prefix_requires_an_ascii_digit_suffix() {
+    assert_eq!(numeric_key_id_prefix("v7"), Some(7u32.to_be_bytes()));
+    assert_eq!(numeric_key_id_prefix("v07"), Some(7u32.to_be_bytes()));
+    assert_eq!(numeric_key_id_prefix("v"), None);
+    // `str::parse::<u32>` accepts a leading `+`, so `v+7` must be rejected as
+    // non-numeric rather than mixing a generation prefix.
+    assert_eq!(numeric_key_id_prefix("v+7"), None);
+    assert_eq!(numeric_key_id_prefix("v7x"), None);
+    assert_eq!(numeric_key_id_prefix("pepper-2026"), None);
+  }
 }
