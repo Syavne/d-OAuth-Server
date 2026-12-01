@@ -338,6 +338,11 @@ the relevant guide in the same commit:
 - A CLI command or runbook step: `docs/OPERATIONS.md`.
 - The first-run path (development environment, bootstrap order, PKCE
   walkthrough): `docs/QUICKSTART.md`.
+- A support claim, a specification baseline change, or a newly watched draft:
+  `docs/CONFORMANCE.md`. Row ids (`C-nn`, `X-nn`, `M-nn`, `W-nn`) are permanent
+  and never renumbered, and a row's evidence is `path::symbol`, never a line
+  number. The open half of a claim stays in [TODO.md](TODO.md) as `TODO-nn` and
+  must be named by that row's `Open:` cell.
 - A new, renamed, or removed guide, or a change to an audience: the
   `docs/README.md` index and the table in the root `README.md`.
 - Anything at all: the module map in [AGENTS.md](../AGENTS.md).

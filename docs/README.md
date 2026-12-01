@@ -24,7 +24,9 @@ to it.
 - **Integrate a client.** [OAUTH.md](OAUTH.md) for endpoints, grants, PKCE,
   error codes, metadata, and CIMD; [QUICKSTART.md](QUICKSTART.md) for the
   end-to-end authorization-code walkthrough; [OPERATIONS.md](OPERATIONS.md) for
-  MCP client registration and DCR access tokens.
+  MCP client registration and DCR access tokens; [CONFORMANCE.md](CONFORMANCE.md)
+  for what is enforced, what is behind a switch, and what is a recorded
+  deviation.
 - **Build a resource server.** [RS-CONTRACT.md](RS-CONTRACT.md) is written so an
   independent resource-server team can implement discovery, the challenge, token
   enforcement, and caching from that document alone.
@@ -45,6 +47,7 @@ to it.
 | [DEPLOYMENT.md](DEPLOYMENT.md) | shipping to a cluster | what does the image contain and what does the runtime require? |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | reading the source | where does this live, and what happens per request? |
 | [OAUTH.md](OAUTH.md) | integrating a client | which endpoint, grant, scope, error code, and metadata field? |
+| [CONFORMANCE.md](CONFORMANCE.md) | checking a claim, or a spec version | do we support this feature, against which draft, what is behind a switch, and what happens when the draft moves? |
 | [RS-CONTRACT.md](RS-CONTRACT.md) | protecting an API | how does an RFC 9728 resource server validate a token? |
 | [SECURITY.md](SECURITY.md) | reviewing or auditing | what is the threat model and which properties are enforced? |
 | [DATABASE.md](DATABASE.md) | changing a table or query | what is the schema, the migration lifecycle, and how is PII stored? |

@@ -234,7 +234,10 @@ identical to the resource identifier value the well-known URL was built from
 the client used to reach the resource). If the values differ, the client must
 discard the document. This exact-match rule is what defeats resource
 impersonation (RFC 9728 §7.3). Comparisons are code-point equality with no
-Unicode normalization (RFC 9728 §6).
+Unicode normalization (RFC 9728 §6). `draft-mcguinness-oauth-rfc9728bis-02`
+would relax the challenge-side `resource` check to same-origin plus path prefix
+while leaving this §3.3 equality rule alone; it is watched as row `W-08` in
+[CONFORMANCE.md](CONFORMANCE.md) and changes nothing here until it is adopted.
 
 If the document carries `signed_metadata`, the client must verify that the JWT
 was signed by a key belonging to the issuer it trusts; an invalid signature or

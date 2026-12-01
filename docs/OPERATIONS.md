@@ -387,6 +387,11 @@ three supported paths, in order of preference. They are per-client choices; the
 one server-wide setting they share is whether the host `localhost` counts as an
 RFC 8252 loopback redirect (`allow_localhost_redirect`).
 
+The full list of what an MCP deployment needs from this server is the `M-` block
+of [CONFORMANCE.md](CONFORMANCE.md#mcp-authorization-requirements), which also
+flags the server-side prerequisites that the steps below do not yet cover
+(TODO-03).
+
 ### 1. CIMD (primary, no registration)
 
 Client ID metadata documents let a client identify itself with an `https://`

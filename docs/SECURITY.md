@@ -12,7 +12,10 @@ For a security reviewer and an operator: what the server protects, how, and what
 to do when something goes wrong. The standards behind the design are RFC 9700
 (BCP 240) and `draft-ietf-oauth-v2-1-16` (published 3 September 2026; an
 Internet-Draft, not an RFC, at
-https://datatracker.ietf.org/doc/html/draft-ietf-oauth-v2-1).
+https://datatracker.ietf.org/doc/html/draft-ietf-oauth-v2-1). The per-feature
+support matrix — what is enforced, what sits behind a configuration key, and
+what is a recorded deviation — is [CONFORMANCE.md](CONFORMANCE.md); the sections
+below explain why each of those rows is enforced the way it is.
 
 ## Threat model
 

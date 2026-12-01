@@ -23,6 +23,11 @@ The draft consolidates RFC 6749 (OAuth 2.0), RFC 6750 (Bearer Token Usage),
 RFC 8252 (OAuth 2.0 for Native Apps), RFC 9700 (Security Best Current
 Practice), and the Browser-Based Apps draft.
 
+For the per-feature view — whether a given requirement is enforced, gated
+behind a configuration key, a recorded deviation, or absent — see
+[CONFORMANCE.md](CONFORMANCE.md), which also carries the specification baseline,
+the upstream state of each draft, and the procedure for re-checking it.
+
 ## Purpose
 
 For a protocol implementer or an integrator: the exact deltas from OAuth 2.0 and

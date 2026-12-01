@@ -105,6 +105,7 @@ guide by audience and reading order.
 | Administer a live install | [OPERATIONS.md](docs/OPERATIONS.md), [RUNBOOK.md](docs/RUNBOOK.md) |
 | Deploy it to a cluster | [DEPLOYMENT.md](docs/DEPLOYMENT.md) |
 | Integrate an OAuth client | [OAUTH.md](docs/OAUTH.md) |
+| Check whether a feature is supported, and against which draft | [CONFORMANCE.md](docs/CONFORMANCE.md) |
 | Protect an API (resource server) | [RS-CONTRACT.md](docs/RS-CONTRACT.md) |
 | Understand or change the code | [ARCHITECTURE.md](docs/ARCHITECTURE.md), [CONTRIBUTING.md](docs/CONTRIBUTING.md) |
 | Review the security properties | [SECURITY.md](docs/SECURITY.md) |

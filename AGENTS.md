@@ -32,6 +32,7 @@ the admin surface.
 | Health or topology behavior | `src/state/` | Readiness is fail-closed. |
 | CLI command or flag | `src/cli.rs`, `src/cli/` | Match the flag exactly in [docs/OPERATIONS.md](docs/OPERATIONS.md). The RFC 8707 catalog lives in `src/cli/resource.rs` (`resource-server create|list|enable|disable|delete`). |
 | Error code or HTTP mapping | `src/error.rs` | Add the variant and its status together. |
+| Spec-support claim, baseline draft, or watched draft | `docs/CONFORMANCE.md` | One row per requirement with a permanent id (`C-`, `X-`, `M-`, `W-`) and one of five statuses (`enforced`, `gated`, `deviation`, `absent`, `partial`). Evidence is `path::symbol`, never a line number. Open work does not live there: file it as `TODO-nn` in `docs/TODO.md` and name it in the row's `Open:` cell. |
 
 If a change spans modules, put the logic in the module that owns the behavior
 and call into it from the others.
@@ -176,6 +177,9 @@ updates the relevant guide in the same commit:
 - CLI and runbooks: `docs/OPERATIONS.md`, `docs/RUNBOOK.md`.
 - First-run path (development environment, bootstrap order, PKCE walkthrough):
   `docs/QUICKSTART.md`.
+- Spec support, the specification baseline, or a newly watched draft:
+  `docs/CONFORMANCE.md`. Change the row in the same commit as the behavior it
+  describes, and never renumber or reuse a row id.
 - A new, renamed, or removed guide, or a changed audience: the `docs/README.md`
   index and the table in the root `README.md`.
 - This file, when the module map or rules change.
