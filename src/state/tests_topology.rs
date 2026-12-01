@@ -209,31 +209,10 @@ async fn health_ready_sentinel_reports_ready() -> TestResult {
   Ok(())
 }
 
-/// Attempts for the cluster fixture: a container can exit before its startup
-/// log line under runner memory pressure (observed as a
-/// `WaitLog(EndOfStream)`), so each retry starts a fresh container.
-const CLUSTER_START_ATTEMPTS: u32 = 3;
-
-/// Start the cluster fixture, retrying a transient container exit.
-async fn clustered_container() -> Result<(ContainerGuard, String), TestError> {
-  let mut attempt = 0;
-  loop {
-    attempt += 1;
-    match try_clustered_container().await {
-      Ok(fixture) => return Ok(fixture),
-      Err(error) if attempt < CLUSTER_START_ATTEMPTS => {
-        eprintln!("cluster fixture attempt {attempt} failed ({error}); retrying");
-        tokio::time::sleep(Duration::from_millis(500)).await;
-      }
-      Err(error) => return Err(error),
-    }
-  }
-}
-
 /// Bootstrap a one-node cluster inside the container and wait for it to be
 /// OK: pin the announced address to the bridge IP (otherwise the node
 /// gossips an empty address), assign all slots, meet self.
-async fn try_clustered_container() -> Result<(ContainerGuard, String), TestError> {
+async fn clustered_container() -> Result<(ContainerGuard, String), TestError> {
   let node = ContainerGuard::new(
     GenericImage::new("redis", "8-alpine")
       .with_wait_for(WaitFor::message_on_stdout("Ready to accept connections"))
@@ -247,6 +226,13 @@ async fn try_clustered_container() -> Result<(ContainerGuard, String), TestError
         "nodes.conf",
         "--cluster-node-timeout",
         "5000",
+        // Redis 8.12 refuses to start a cluster node whose bus port is
+        // unauthenticated unless `tls-cluster` is on and makes that refusal a
+        // fatal config error. This fixture exposes the bus only on the
+        // container bridge, reachable from the test host, so it waives the
+        // protection explicitly instead of the (pre-8.12) default.
+        "--cluster-bus-port-protected-mode",
+        "no",
         "--appendonly",
         "yes",
       ])

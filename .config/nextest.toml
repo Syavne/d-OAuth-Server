@@ -7,9 +7,8 @@ heavy-e2e = { max-threads = 2 }
 redis-fixtures = { max-threads = 1 }
 
 # `state::tests_topology` starts a Postgres container plus a Redis single,
-# Sentinel, or Cluster container per test. Several at once can exhaust a
-# runner's memory and leave a container exiting before its startup log line
-# (`WaitLog(EndOfStream)`), so serialize them.
+# Sentinel, or Cluster container per test. Serialize them to bound the peak
+# memory of a shard instead of running several Postgres/Redis pairs at once.
 container-fixtures = { max-threads = 1 }
 
 [[profile.default.overrides]]
