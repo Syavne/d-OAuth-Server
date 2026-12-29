@@ -42,6 +42,8 @@ impl Config {
     let (jwt_signing_key, jwt_signing_previous_keys) = build_jwt_signing(&raw)?;
     let cimd_fetch_timeout = validate_cimd_fetch_timeout(raw.cimd_fetch_timeout_secs)?;
     let cimd_max_bytes = validate_cimd_max_bytes(raw.cimd_max_bytes)?;
+    let (cimd_cache_min, cimd_cache_max) =
+      validate_cimd_cache_bounds(raw.cimd_cache_min_secs, raw.cimd_cache_max_secs)?;
     let database = DbConfig::from_raw(raw.database, environment)?;
     let redis = RedisConfig::from_raw(raw.redis)?;
     let failure_policy = FailurePolicy::from_raw(raw.failure_policy)?;
@@ -104,6 +106,8 @@ impl Config {
       jwt_access_token_signing_alg: raw.jwt_access_token_signing_alg,
       cimd_fetch_timeout,
       cimd_max_bytes,
+      cimd_cache_min,
+      cimd_cache_max,
     })
   }
 }
@@ -391,6 +395,14 @@ fn validate_cimd_max_bytes(bytes: usize) -> Result<usize, ConfigError> {
   } else {
     Err(ConfigError::InvalidCimdMaxBytes)
   }
+}
+
+/// CIMD cache bounds must satisfy `1 <= min <= max <= 86400` seconds.
+fn validate_cimd_cache_bounds(min: u64, max: u64) -> Result<(Duration, Duration), ConfigError> {
+  if min == 0 || max == 0 || min > max || max > 86_400 {
+    return Err(ConfigError::InvalidCimdCacheBounds { min, max });
+  }
+  Ok((Duration::from_secs(min), Duration::from_secs(max)))
 }
 
 /// Build an active-first chain from the active key plus its retained previous

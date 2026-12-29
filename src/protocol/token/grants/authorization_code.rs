@@ -174,6 +174,7 @@ pub async fn redeem_code(
     state.pool,
     state.keys,
     state.conn,
+    state.store,
     state.cimd.clone(),
     candidate_id.as_str(),
   )

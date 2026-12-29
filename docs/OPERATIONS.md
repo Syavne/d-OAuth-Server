@@ -403,9 +403,15 @@ regardless of whether the server advertises support:
 The canonical MCP server URI may carry a path and a port (for example
 `https://mcp.example.com/mcp` or `https://mcp.example.com:8443`). Matching is
 exact with no wildcard, prefix, or normalization, so the catalog row must be
-the exact URI the client sends. With the flag off or the URI uncataloged, the
-`resource` parameter fails with `invalid_target`: as an error redirect from
-`/authorize` and as a direct error from `/token`.
+the exact URI the client sends; MCP clients should send the canonical
+lowercase scheme/host (uppercase scheme/host are not folded). With the flag
+off or the URI uncataloged, the `resource` parameter fails with
+`invalid_target`: as an error redirect from `/authorize` and as a direct
+error from `/token`.
+
+For MCP client redirects, use only `https` or loopback URIs. The server also
+supports private-use reverse-DNS schemes for OAuth 2.1 native apps, but MCP's
+security guidance limits redirect URIs to `localhost` or `https`.
 
 ### 1. CIMD (primary, no registration)
 
@@ -442,10 +448,14 @@ first member is absent, not `false`.
 
 Every `scope` token must already be enabled in the runtime catalog
 (`scope list`). `client_id` must equal the URL byte for byte. The authorization
-server fetches the document on the first request and caches it for 15 minutes;
-a changed document is picked up after that window. No `/register` call and no
-initial-access token are involved. A `private_key_jwt` document must carry an
-inline `jwks`; `jwks_uri` is rejected. See
+server fetches the document on the first request and caches it honoring
+`Cache-Control` clamped to `[cimd_cache_min_secs, cimd_cache_max_secs]`
+(default 60–900 s; no freshness header uses the maximum), so a changed
+document is picked up after that bounded window. MCP clients should include
+`client_name`; if absent the server falls back to the Client Identifier URL
+for display. A `private_key_jwt` document carries exactly one of inline
+`jwks` or a guarded `jwks_uri` (cached five minutes; both or neither is
+rejected). No `/register` call and no initial-access token are involved. See
 [OAUTH.md](OAUTH.md#client-id-metadata-documents-cimd).
 
 ### 2. Open dynamic client registration

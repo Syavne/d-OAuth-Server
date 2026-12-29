@@ -130,7 +130,7 @@ so a `POST /register` body carrying `access_token_format` is rejected with
 
 ### Client ID metadata documents (CIMD)
 
-Reference: `draft-ietf-oauth-client-id-metadata-document-02` §3, §4.1, §5.
+Reference: `draft-ietf-oauth-client-id-metadata-document-03` §3 through §6.
 
 CIMD removes registration for clients that can publish an `https://` document.
 The client uses that absolute URL as its `client_id`; the authorization server
@@ -145,41 +145,66 @@ A document is accepted only when all of these hold:
 - The `client_id` URL has the CIMD §3 shape: absolute `https`, a non-root
   path component, no userinfo, no query, no fragment, and no single-dot or
   double-dot path segments. A malformed URL is rejected before any fetch or
-  cache lookup as `invalid_client_metadata`.
-- The fetch is one guarded request: `https` only, redirects disabled, DNS
-  pinned to the addresses checked before the request, special-use, private,
-  and loopback targets rejected, no proxy, and both a total timeout
-  (`cimd_fetch_timeout_secs`, default `5`, allowed `1`-`10`) and a body cap
-  (`cimd_max_bytes`, default `5120`, allowed `1`-`5120`). A non-2xx response is
-  a failure. The body must be a JSON object.
+  cache lookup as `invalid_client`.
+- The fetch is one guarded request with `Accept: application/json`: `https`
+  only, redirects disabled, DNS pinned to the addresses checked before the
+  request, special-use, private, and loopback targets rejected, no proxy, and
+  both a total timeout (`cimd_fetch_timeout_secs`, default `5`, allowed
+  `1`-`10`) and a body cap (`cimd_max_bytes`, default `5120`, allowed
+  `1`-`5120`). Only a 2xx response is accepted. The body must be a JSON object.
 - The document's `client_id` must equal the fetched URL byte for byte. No
   normalization is performed.
-- `token_endpoint_auth_method` must be absent, `none`, or `private_key_jwt`.
-  Every shared-secret and mTLS method is rejected.
-- Any `jwks_uri` member is rejected. For `private_key_jwt`, an inline `jwks`
-  with a non-empty `keys` array is required. This is inline-only by decision,
-  so client authentication never starts a second network fetch. An inline
-  `jwks` on a `none` document is ignored: that client does not authenticate
-  with a key.
+- `token_endpoint_auth_methods_supported` is the primary authentication
+  declaration; it is intersected with `{none, private_key_jwt}`. Shared-secret
+  methods (`client_secret_basic`, `client_secret_post`, `client_secret_jwt`)
+  are rejected outright; other unsupported methods are ignored. When the
+  plural member is absent the singular `token_endpoint_auth_method` is the
+  backwards-compatible fallback. When both are present the singular value must
+  be a member of the plural list. Neither present means `none` (never the
+  RFC 7591 `client_secret_basic` default). If both `none` and `private_key_jwt`
+  remain, `private_key_jwt` is selected.
+- `private_key_jwt` requires exactly one of an inline `jwks` with a non-empty
+  `keys` array or a guarded `jwks_uri`; both present or neither present is
+  terminal. The `jwks_uri` must be absolute `https` and is fetched only through
+  the SSRF guard (`Accept: application/json`, no redirects, pinned addresses,
+  size and time caps) and cached for five minutes under
+  `{state}jwks:<sha256(uri)>`; any fetch or parse failure fails closed as
+  `invalid_client`. An inline `jwks` on a `none` document is ignored: that
+  client does not authenticate with a key.
 - `redirect_uris` must be a non-empty array. Each entry is an absolute
   `http`/`https` URI with a non-empty host and no userinfo, query, or fragment,
   and no entry may contain `*`. Plaintext `http` is accepted only for an RFC
   8252 §7.3 loopback host: `127.0.0.1` and `[::1]` always, `localhost` only
   while `allow_localhost_redirect` is on. The check reuses the registered-client
   redirect matcher, so the two paths cannot disagree.
-- `grant_types`, when present, must be a non-empty subset of
-  `{authorization_code, refresh_token}`; when absent it defaults to
-  `authorization_code`. Device, client-credentials, and token-exchange grants
-  are not available to a CIMD client.
+- `grant_types` is intersected with `{authorization_code, refresh_token}`; when
+  absent it defaults to `authorization_code`, and an empty intersection is
+  terminal. `response_types` is intersected with `{code}`; absent means
+  `code`, and an empty intersection (for example `["token"]`) is terminal.
+  Device, client-credentials, and token-exchange grants are not available to a
+  CIMD client.
 - `scope`, when present, must be a subset of the enabled scope catalog. An
   absent or empty `scope` means an empty client scope.
 - `dpop_bound_access_tokens` omitted or `false` means Bearer tokens. `true`
   means DPoP is required at every gate, exactly like a registered client with
   that flag.
+- Informative URI properties (`client_uri`, `logo_uri`, `policy_uri`,
+  `tos_uri`) are delimited from functional URIs: they are not parsed,
+  validated, fetched, or displayed (deliberate choice), and no same-origin
+  requirement is imposed on them. `client_name` is optional for validation;
+  when absent the consent display falls back to the Client Identifier URL.
+  `policy_uri`/`tos_uri` remain unrendered.
 
-A bad redirect URI maps to `invalid_redirect_uri`. Every other document or
-fetch failure maps to `invalid_client_metadata`. Only a Redis or Postgres
-outage is a fail-closed `503`.
+Error mapping (CIMD §6.1): a transient fetch failure (network/TLS/timeout, DNS,
+HTTP 5xx/408/429) is a retryable `503 temporarily_unavailable` with
+`Retry-After: 1`. Every terminal fetch or validation failure (policy block,
+redirect, other non-2xx status, oversize body, malformed JSON, `client_id`
+mismatch, unsupported auth/grant/response type, bad redirect set, bad
+`jwks_uri`, unknown scope) is `invalid_client`. At `/token` and `/par` these
+are direct errors; at `/authorize` the AS renders a no-redirect HTML error page
+with the same status. A Redis or Postgres outage is a fail-closed `503`. A
+terminal `client_id` mismatch purges the URL's outstanding grant families and
+standalone refresh tokens fail-closed before returning the error.
 
 Resolution and the synthetic principal:
 
@@ -192,47 +217,55 @@ Resolution and the synthetic principal:
   for the request. No `/register` row is written and no initial-access token
   is consumed.
 - The client is active with the document's grant allowlist, scope bound, DPoP
-  flag, and inline `jwks`. Secret fields, mTLS pins, `jwks_uri`,
+  flag, and `jwks`/`jwks_uri`. Secret fields, mTLS pins, pre-registered
   `request_uris`, contacts, and PII are empty. `access_token_format` is always
   `opaque`: a document can never opt into JWT access tokens, and the
   operator-only `client set-access-token-format` command has no CIMD target
   because there is no row.
 - PKCE (`S256` only), exact redirect matching, PAR/JAR, and error delivery are
-  unchanged. A `private_key_jwt` document authenticates with the inline key
-  set; `private_key_jwt` is authentication only and never a sender constraint.
-  The DPoP/Bearer outcome comes solely from `dpop_bound_access_tokens`.
+  unchanged. A `private_key_jwt` document authenticates with its inline or
+  cached remote key set; `private_key_jwt` is authentication only and never a
+  sender constraint. The DPoP/Bearer outcome comes solely from
+  `dpop_bound_access_tokens`.
 - A CIMD `none` client can revoke its own token but cannot introspect: public
   clients do not introspect. A CIMD `private_key_jwt` client can revoke and
   introspect.
 - Enabling CIMD does not change the `POST /register` gate. The one-time
   initial-access token requirement, and the `allow_open_registration` opt-out,
   are exactly the same as before.
+- Persisted authorization state is scoped to the pair of Client Identifier URL
+  and resource: refresh tokens keep the pinned resource audience, a refresh may
+  narrow it but cannot switch to a different resource, and consent is granted
+  per flow (CIMD §10.12).
 
-The validated document is cached for 15 minutes under the `{state}` keyspace as
-`cimd:<sha256(url)>` (the hash of the URL, never the raw URL). The parsed
-document (unknown members dropped) is cached, and it is revalidated on every
-read, so a scope disabled or a catalog row removed during the TTL takes effect
-on the next request. A
-malformed cache entry is deleted and treated as a miss. A cache hit does not
-fetch; a document changed at its origin may therefore be served from cache for
-up to the 15-minute TTL. An origin-level fetch failure (network/TLS/non-2xx,
-timeout, or non-JSON body) is negatively cached for 30 seconds under
-`cimd:neg:<sha256(url)>`. A fresh-fetch validation failure is short-cached for
-2 seconds under `cimd:invalid:<sha256(url)>` as a single-flight completion
-marker tagged with the failure class (`redirect` or `metadata`), so a retry
-replays the original client-visible error (`invalid_redirect_uri` or
-`invalid_client_metadata`) and a corrected document is seen within 2 seconds;
-waiters do not re-fetch a deterministically invalid one, and a legacy or
-corrupt marker fails closed as the metadata class. A validation failure on an
-already-cached document writes no marker. If the cache write after a successful
-validation fails, the validated document is still served, uncached. Concurrent
-misses for the same URL elect one fetcher through a `cimd:lock:<sha256(url)>`
-Redis lock (TTL = the fetch timeout plus 1 s); the other requests wait for the
-positive or negative result for the fetch budget plus 1.5 s, then try once more
-to acquire the lock and otherwise fail closed. The lock is released with a
-compare-and-delete, so a holder whose TTL expired cannot release a successor's
-lock. Redis is not a second source of truth; a Redis read or lock failure on
-this path is a fail-closed `503`.
+Caching:
+
+- The validated document is cached under `{state}` as
+  `cimd:<sha256(url)>`. The key depends only on the byte-for-byte Client
+  Identifier URL and the state prefix — never a header, cookie, or
+  requesting-user component (§4.5). The parsed document is cached and
+  revalidated on every read, so a scope disabled or a catalog row removed
+  during the TTL takes effect on the next request. A malformed cache entry is
+  deleted and treated as a miss.
+- The effective TTL honors `Cache-Control`: `no-store`/`private`, `no-cache`,
+  and `max-age=0` suppress caching; an explicit `s-maxage`/`max-age` is clamped
+  to `[cimd_cache_min_secs, cimd_cache_max_secs]` (defaults `60`/`900`); a
+  response with no freshness directive uses the configured maximum. The
+  positive cache is checked before the negative cache and invalid marker, so a
+  transient failure never discards or masks a still-valid cached document.
+  Concurrent misses for one URL elect one fetcher through
+  `cimd:lock:<sha256(url)>` (TTL = fetch timeout + 1 s); waiters poll for the
+  fetch budget + 1.5 s, then try once more to acquire the lock or fail closed.
+- A transient fetch failure is negatively cached for 30 seconds under
+  `cimd:neg:<sha256(url)>`; it never deletes a positive entry and never
+  invalidates refresh tokens. A fresh-fetch terminal failure is short-cached
+  for 2 seconds under `cimd:invalid:<sha256(url)>` as a single-flight
+  completion marker tagged with its class (`redirect` or `metadata`), so
+  waiters replay the same `invalid_client` error and a corrected document is
+  seen within that window. A validation failure on an already-cached document
+  writes no marker. The lock is released with compare-and-delete. Redis is not
+  a second source of truth; a Redis read or lock failure on this path is a
+  fail-closed `503`.
 
 ## The five grants
 
@@ -357,6 +390,14 @@ authorization server:
 - Duplicates are deduplicated before catalog validation so each distinct
   value costs one lookup. The validated set is sorted and deduplicated
   before it is pinned.
+- Matching is exact Simple String Comparison: scheme, host, port, path, and
+  trailing slash must match byte for byte. Uppercase scheme/host are not
+  folded (stricter than MCP's robustness SHOULD; clients should send the
+  canonical lowercase URI).
+- Persisted authorization state is scoped to `(client_id, resource)`: a CIMD
+  client's refresh token stays pinned to its original audience and may only
+  narrow it, never switch to a different resource (CIMD -03 §10.12; consent
+  is re-granted per flow).
 
 `resource` is a repeated parameter. On `GET /authorize` it is read from the
 query string; on `POST /par`, `POST /token`, `POST /device_authorization`, and

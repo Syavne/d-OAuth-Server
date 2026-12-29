@@ -14,11 +14,17 @@ use serde_json::{Value, json};
 
 use super::{
   CimdAuthMethod, CimdDocument, CimdError, CimdFetcher, CimdLimits, CimdValidation, ValidatedCimd,
-  acquire_lock, boxed, cache_key, fetch_document, get_cached, invalid_cache_key, lock_key,
-  negative_cache_key, put_cached, release_lock, resolve, ssrf_fetcher, validate_client_id_url,
-  validate_document,
+  acquire_lock, boxed, cache_key, effective_cache_ttl_secs, fetch_document, get_cached,
+  invalid_cache_key, lock_key, negative_cache_key, put_cached, release_lock, resolve, ssrf_fetcher,
+  validate_client_id_url, validate_document,
 };
-use crate::state::RedisConn;
+use crate::{
+  config::DurabilityMode,
+  error::{AppError, OAuthErrorCode},
+  protocol::ssrf::CacheControl,
+  state::RedisConn,
+  store::{Store, sha256_hex},
+};
 
 /// This suite's error type (no `unwrap`/`expect` under the deny lints).
 type TestResult = Result<(), TestError>;
@@ -29,6 +35,15 @@ enum TestError {
   /// An assertion observed an unexpected value.
   #[error("unexpected test value: {0}")]
   Unexpected(String),
+}
+
+/// A minimal store handle for the direct resolve tests (token prefix only).
+fn store_for(prefix: &str) -> Store {
+  Store::from_parts(
+    prefix.to_owned(),
+    "oauth:{rl}:test".to_owned(),
+    DurabilityMode::WaitAof,
+  )
 }
 
 /// The enabled scope catalog used by the validation tests.
@@ -103,6 +118,8 @@ async fn cimd_rejects_special_use_ip() -> TestResult {
   let limits = CimdLimits {
     max_bytes: 5_120,
     timeout: Duration::from_secs(1),
+    cache_min_secs: 60,
+    cache_max_secs: 900,
   };
   for url in [
     "https://127.0.0.1/cimd.json",
@@ -112,7 +129,7 @@ async fn cimd_rejects_special_use_ip() -> TestResult {
     "https://[::1]/cimd.json",
   ] {
     match fetch_document(url, limits).await {
-      Err(CimdError::Fetch) => {}
+      Err(CimdError::FetchRejected) => {}
       Err(other) => {
         return Err(TestError::Unexpected(format!("{url}: wrong error {other}")));
       }
@@ -183,23 +200,23 @@ fn cimd_rejects_shared_secret_method() -> TestResult {
   Ok(())
 }
 
-/// `private_key_jwt` requires an INLINE `jwks`; a `jwks_uri`-only document is
-/// rejected so no second fetch ever happens on the auth path.
+/// CIMD -03 §5: `private_key_jwt` accepts exactly one of inline `jwks` and a
+/// guarded `jwks_uri`; both present or neither present is rejected.
 #[test]
-fn cimd_rejects_jwks_uri_only() -> TestResult {
+fn cimd_accepts_jwks_uri_only_and_rejects_both_or_neither() -> TestResult {
   let enabled = scopes();
   let client_id = "https://client.example/cimd.json";
 
   let mut remote = document_value(client_id, &["https://client.example/cb"]);
   remote["token_endpoint_auth_method"] = json!("private_key_jwt");
   remote["jwks_uri"] = json!("https://client.example/jwks.json");
-  match expect_err(client_id, remote, &enabled, false)? {
-    CimdError::JwksUriNotAllowed => {}
-    other => {
-      return Err(TestError::Unexpected(format!(
-        "jwks_uri-only: wrong error {other}"
-      )));
-    }
+  let validated = expect_ok(client_id, remote, &enabled, false)?;
+  if validated.token_endpoint_auth_method != CimdAuthMethod::PrivateKeyJwt
+    || validated.jwks_uri.as_deref() != Some("https://client.example/jwks.json")
+  {
+    return Err(TestError::Unexpected(
+      "jwks_uri-only: wrong validated principal".to_owned(),
+    ));
   }
 
   let mut missing = document_value(client_id, &["https://client.example/cb"]);
@@ -209,6 +226,31 @@ fn cimd_rejects_jwks_uri_only() -> TestResult {
     other => {
       return Err(TestError::Unexpected(format!(
         "no jwks: wrong error {other}"
+      )));
+    }
+  }
+
+  let mut both = document_value(client_id, &["https://client.example/cb"]);
+  both["token_endpoint_auth_method"] = json!("private_key_jwt");
+  both["jwks_uri"] = json!("https://client.example/jwks.json");
+  both["jwks"] = json!({ "keys": [{ "kty": "EC", "crv": "P-256", "x": "x", "y": "y" }] });
+  match expect_err(client_id, both, &enabled, false)? {
+    CimdError::JwksBothPresent => {}
+    other => {
+      return Err(TestError::Unexpected(format!(
+        "both jwks and jwks_uri: wrong error {other}"
+      )));
+    }
+  }
+
+  let mut bad_uri = document_value(client_id, &["https://client.example/cb"]);
+  bad_uri["token_endpoint_auth_method"] = json!("private_key_jwt");
+  bad_uri["jwks_uri"] = json!("http://client.example/jwks.json");
+  match expect_err(client_id, bad_uri, &enabled, false)? {
+    CimdError::InvalidJwksUri => {}
+    other => {
+      return Err(TestError::Unexpected(format!(
+        "invalid jwks_uri: wrong error {other}"
       )));
     }
   }
@@ -359,7 +401,7 @@ async fn cimd_cache_round_trip() -> TestResult {
   if !key.starts_with(&prefix) || !key.contains("{state}") || !key.contains("cimd:") {
     return Err(TestError::Unexpected(format!("bad cache key {key}")));
   }
-  put_cached(&mut conn, &key, &document)
+  put_cached(&mut conn, &key, &document, 900)
     .await
     .map_err(|error| TestError::Unexpected(format!("cache write: {error}")))?;
   match get_cached(&mut conn, &key)
@@ -375,7 +417,7 @@ async fn cimd_cache_round_trip() -> TestResult {
   let fetcher = ssrf_fetcher();
   let resolved = resolve(
     &mut conn,
-    &prefix,
+    &store_for(&prefix),
     url,
     &CimdValidation {
       enabled_scopes: &enabled,
@@ -384,6 +426,8 @@ async fn cimd_cache_round_trip() -> TestResult {
     CimdLimits {
       max_bytes: 5_120,
       timeout: Duration::from_secs(1),
+      cache_min_secs: 60,
+      cache_max_secs: 900,
     },
     &fetcher,
   )
@@ -395,22 +439,21 @@ async fn cimd_cache_round_trip() -> TestResult {
   Ok(())
 }
 
-/// A seeded negative key fails fast with `Fetch` before any fetch: even a
-/// valid cached document is shadowed while the negative holds, and the raw
-/// URL never appears in the key.
+/// A still-valid positive cache entry is served even while a stale negative
+/// marker exists: the negative cache never masks valid metadata (CIMD §6.1).
 #[tokio::test]
-async fn cimd_negative_cache_blocks_fetch() -> TestResult {
+async fn cimd_negative_cache_does_not_mask_positive() -> TestResult {
   let manager = crate::test_support::redis_manager()
     .await
     .map_err(|error| TestError::Unexpected(format!("shared redis: {error}")))?;
   let mut conn = RedisConn::Single(manager);
   let (prefix, _ratelimit) = crate::test_support::unique_prefixes();
-  // `.invalid` can never fetch, so any fetch attempt would be observable as
-  // DNS work; the seeded negative must short-circuit before that.
+  // `.invalid` can never fetch; the positive entry must win over the stale
+  // negative marker.
   let url = "https://client.invalid/neg-blocked.json";
   let document = parse(document_value(url, &["https://client.invalid/cb"]))?;
   let key = cache_key(&prefix, url);
-  put_cached(&mut conn, &key, &document)
+  put_cached(&mut conn, &key, &document, 900)
     .await
     .map_err(|error| TestError::Unexpected(format!("cache write: {error}")))?;
   let neg = negative_cache_key(&prefix, url);
@@ -425,11 +468,20 @@ async fn cimd_negative_cache_blocks_fetch() -> TestResult {
     .query_async::<()>(&mut conn)
     .await
     .map_err(|error| TestError::Unexpected(format!("negative seed: {error}")))?;
+  let invalid = invalid_cache_key(&prefix, url);
+  redis::cmd("SET")
+    .arg(&invalid)
+    .arg("metadata")
+    .arg("EX")
+    .arg(2)
+    .query_async::<()>(&mut conn)
+    .await
+    .map_err(|error| TestError::Unexpected(format!("invalid seed: {error}")))?;
   let enabled = scopes();
   let fetcher = ssrf_fetcher();
-  match resolve(
+  let resolved = resolve(
     &mut conn,
-    &prefix,
+    &store_for(&prefix),
     url,
     &CimdValidation {
       enabled_scopes: &enabled,
@@ -438,22 +490,17 @@ async fn cimd_negative_cache_blocks_fetch() -> TestResult {
     CimdLimits {
       max_bytes: 5_120,
       timeout: Duration::from_secs(1),
+      cache_min_secs: 60,
+      cache_max_secs: 900,
     },
     &fetcher,
   )
   .await
-  {
-    Err(CimdError::Fetch) => {}
-    Err(other) => {
-      return Err(TestError::Unexpected(format!(
-        "negative hit must be Fetch, got {other}"
-      )));
-    }
-    Ok(_) => {
-      return Err(TestError::Unexpected(
-        "negative cache must block even a cached document".to_owned(),
-      ));
-    }
+  .map_err(|error| TestError::Unexpected(format!("positive cache masked: {error}")))?;
+  if resolved.client_id != url {
+    return Err(TestError::Unexpected(
+      "negative marker resolved the wrong document".to_owned(),
+    ));
   }
   // The valid positive entry survives the negative hit untouched.
   match get_cached(&mut conn, &key)
@@ -482,7 +529,7 @@ async fn cimd_fetch_failure_negatively_cached() -> TestResult {
   let fetcher = ssrf_fetcher();
   match resolve(
     &mut conn,
-    &prefix,
+    &store_for(&prefix),
     url,
     &CimdValidation {
       enabled_scopes: &enabled,
@@ -491,6 +538,8 @@ async fn cimd_fetch_failure_negatively_cached() -> TestResult {
     CimdLimits {
       max_bytes: 5_120,
       timeout: Duration::from_secs(2),
+      cache_min_secs: 60,
+      cache_max_secs: 900,
     },
     &fetcher,
   )
@@ -539,14 +588,14 @@ async fn cimd_validation_failure_not_negatively_cached() -> TestResult {
     &["https://other.invalid/cb"],
   ))?;
   let key = cache_key(&prefix, url);
-  put_cached(&mut conn, &key, &wrong)
+  put_cached(&mut conn, &key, &wrong, 900)
     .await
     .map_err(|error| TestError::Unexpected(format!("cache write: {error}")))?;
   let enabled = scopes();
   let fetcher = ssrf_fetcher();
   match resolve(
     &mut conn,
-    &prefix,
+    &store_for(&prefix),
     url,
     &CimdValidation {
       enabled_scopes: &enabled,
@@ -555,6 +604,8 @@ async fn cimd_validation_failure_not_negatively_cached() -> TestResult {
     CimdLimits {
       max_bytes: 5_120,
       timeout: Duration::from_secs(1),
+      cache_min_secs: 60,
+      cache_max_secs: 900,
     },
     &fetcher,
   )
@@ -610,9 +661,20 @@ async fn cimd_injected_fetcher_failure_is_negatively_cached() -> TestResult {
   let limits = CimdLimits {
     max_bytes: 5_120,
     timeout: Duration::from_secs(1),
+    cache_min_secs: 60,
+    cache_max_secs: 900,
   };
   for _ in 0..2 {
-    match resolve(&mut conn, &prefix, url, &validation, limits, &fetcher).await {
+    match resolve(
+      &mut conn,
+      &store_for(&prefix),
+      url,
+      &validation,
+      limits,
+      &fetcher,
+    )
+    .await
+    {
       Err(CimdError::Fetch) => {}
       Err(other) => {
         return Err(TestError::Unexpected(format!(
@@ -718,13 +780,16 @@ async fn cimd_single_flight_waiters_share_one_fetch() -> TestResult {
   let limits = CimdLimits {
     max_bytes: 5_120,
     timeout: Duration::from_secs(1),
+    cache_min_secs: 60,
+    cache_max_secs: 900,
   };
   let fetcher = ssrf_fetcher();
-  let a = resolve(&mut waiter_a, &prefix, url, &validation, limits, &fetcher);
-  let b = resolve(&mut waiter_b, &prefix, url, &validation, limits, &fetcher);
+  let store = store_for(&prefix);
+  let a = resolve(&mut waiter_a, &store, url, &validation, limits, &fetcher);
+  let b = resolve(&mut waiter_b, &store, url, &validation, limits, &fetcher);
   let publish = async {
     tokio::time::sleep(Duration::from_millis(100)).await;
-    put_cached(&mut holder, &key, &document)
+    put_cached(&mut holder, &key, &document, 900)
       .await
       .map_err(|error| TestError::Unexpected(format!("cache write: {error}")))?;
     release_lock(&mut holder, &lock, &token)
@@ -778,9 +843,12 @@ async fn cimd_single_flight_waiter_observes_negative() -> TestResult {
   let limits = CimdLimits {
     max_bytes: 5_120,
     timeout: Duration::from_secs(1),
+    cache_min_secs: 60,
+    cache_max_secs: 900,
   };
   let fetcher = ssrf_fetcher();
-  let waiting = resolve(&mut waiter, &prefix, url, &validation, limits, &fetcher);
+  let store = store_for(&prefix);
+  let waiting = resolve(&mut waiter, &store, url, &validation, limits, &fetcher);
   let publish = async {
     tokio::time::sleep(Duration::from_millis(100)).await;
     redis::cmd("SET")
@@ -838,7 +906,7 @@ async fn cimd_invalid_cache_blocks_fetch() -> TestResult {
       .map_err(|error| TestError::Unexpected(format!("invalid seed: {error}")))?;
     match resolve(
       &mut conn,
-      &prefix,
+      &store_for(&prefix),
       &url,
       &CimdValidation {
         enabled_scopes: &enabled,
@@ -847,6 +915,8 @@ async fn cimd_invalid_cache_blocks_fetch() -> TestResult {
       CimdLimits {
         max_bytes: 5_120,
         timeout: Duration::from_secs(1),
+        cache_min_secs: 60,
+        cache_max_secs: 900,
       },
       &ssrf_fetcher(),
     )
@@ -875,6 +945,310 @@ async fn cimd_invalid_cache_blocks_fetch() -> TestResult {
         "invalid key must carry a 2 s TTL, got {ttl}"
       )));
     }
+  }
+  Ok(())
+}
+
+/// CIMD -03 §5: the plural member is primary, intersected with the supported
+/// set; the singular must be a member when both are present.
+#[test]
+fn cimd_plural_auth_methods_select_supported_method() -> TestResult {
+  let enabled = scopes();
+  let client_id = "https://client.example/cimd.json";
+  let jwks = json!({ "keys": [{ "kty": "EC", "crv": "P-256", "x": "x", "y": "y" }] });
+
+  let mut plural_private = document_value(client_id, &["https://client.example/cb"]);
+  plural_private
+    .as_object_mut()
+    .map(|object| object.remove("token_endpoint_auth_method"));
+  plural_private["token_endpoint_auth_methods_supported"] = json!(["private_key_jwt"]);
+  match expect_err(client_id, plural_private.clone(), &enabled, false)? {
+    CimdError::JwksRequired => {}
+    other => {
+      return Err(TestError::Unexpected(format!(
+        "plural private_key_jwt without jwks: {other}"
+      )));
+    }
+  }
+  plural_private["jwks"] = jwks.clone();
+  let validated = expect_ok(client_id, plural_private, &enabled, false)?;
+  if validated.token_endpoint_auth_method != CimdAuthMethod::PrivateKeyJwt {
+    return Err(TestError::Unexpected(
+      "plural private_key_jwt must be confidential".to_owned(),
+    ));
+  }
+
+  let mut only_secret = document_value(client_id, &["https://client.example/cb"]);
+  only_secret
+    .as_object_mut()
+    .map(|object| object.remove("token_endpoint_auth_method"));
+  only_secret["token_endpoint_auth_methods_supported"] = json!(["client_secret_basic"]);
+  match expect_err(client_id, only_secret, &enabled, false)? {
+    CimdError::UnsupportedAuthMethod => {}
+    other => {
+      return Err(TestError::Unexpected(format!(
+        "plural shared-secret only: {other}"
+      )));
+    }
+  }
+
+  let mut both = document_value(client_id, &["https://client.example/cb"]);
+  both
+    .as_object_mut()
+    .map(|object| object.remove("token_endpoint_auth_method"));
+  both["token_endpoint_auth_methods_supported"] = json!(["none", "private_key_jwt"]);
+  both["jwks"] = jwks.clone();
+  let validated = expect_ok(client_id, both, &enabled, false)?;
+  if validated.token_endpoint_auth_method != CimdAuthMethod::PrivateKeyJwt {
+    return Err(TestError::Unexpected(
+      "plural none+private_key_jwt must select private_key_jwt".to_owned(),
+    ));
+  }
+
+  let mut neither = document_value(client_id, &["https://client.example/cb"]);
+  neither
+    .as_object_mut()
+    .map(|object| object.remove("token_endpoint_auth_method"));
+  let validated = expect_ok(client_id, neither, &enabled, false)?;
+  if validated.token_endpoint_auth_method != CimdAuthMethod::None {
+    return Err(TestError::Unexpected(
+      "neither auth member must mean none".to_owned(),
+    ));
+  }
+
+  let mut mismatch = document_value(client_id, &["https://client.example/cb"]);
+  mismatch["token_endpoint_auth_method"] = json!("none");
+  mismatch["token_endpoint_auth_methods_supported"] = json!(["private_key_jwt"]);
+  mismatch["jwks"] = jwks;
+  match expect_err(client_id, mismatch, &enabled, false)? {
+    CimdError::UnsupportedAuthMethod => {}
+    other => {
+      return Err(TestError::Unexpected(format!(
+        "singular outside plural: {other}"
+      )));
+    }
+  }
+  Ok(())
+}
+
+/// CIMD -03 §6: grant_types and response_types are intersected with what the
+/// server supports; an empty intersection is terminal.
+#[test]
+fn cimd_intersects_grant_and_response_types() -> TestResult {
+  let enabled = scopes();
+  let client_id = "https://client.example/cimd.json";
+  for value in [json!(null), json!(["code"]), json!(["code", "token"])] {
+    let mut document = document_value(client_id, &["https://client.example/cb"]);
+    if value == json!(null) {
+      document
+        .as_object_mut()
+        .map(|object| object.remove("response_types"));
+    } else {
+      document["response_types"] = value.clone();
+    }
+    expect_ok(client_id, document, &enabled, false)?;
+  }
+  for response_types in [json!([]), json!(["token"]), json!(["id_token"])] {
+    let mut document = document_value(client_id, &["https://client.example/cb"]);
+    document["response_types"] = response_types;
+    match expect_err(client_id, document, &enabled, false)? {
+      CimdError::UnsupportedResponseType => {}
+      other => {
+        return Err(TestError::Unexpected(format!(
+          "bad response_types: {other}"
+        )));
+      }
+    }
+  }
+
+  let mut extra_grant = document_value(client_id, &["https://client.example/cb"]);
+  extra_grant["grant_types"] = json!(["authorization_code", "client_credentials"]);
+  let validated = expect_ok(client_id, extra_grant, &enabled, false)?;
+  if validated.grant_types != vec!["authorization_code".to_owned()] {
+    return Err(TestError::Unexpected(
+      "grant intersection must keep authorization_code only".to_owned(),
+    ));
+  }
+  let mut unsupported_grant = document_value(client_id, &["https://client.example/cb"]);
+  unsupported_grant["grant_types"] = json!(["client_credentials"]);
+  match expect_err(client_id, unsupported_grant, &enabled, false)? {
+    CimdError::UnsupportedGrantType => {}
+    other => {
+      return Err(TestError::Unexpected(format!("unsupported grant: {other}")));
+    }
+  }
+  Ok(())
+}
+
+/// CIMD -03 §6.1/§6.2: transient failures are retryable 503s, terminal
+/// failures are invalid_client, and the cache TTL honors Cache-Control clamped
+/// to the configured bounds.
+#[test]
+fn cimd_error_mapping_and_cache_ttl_bounds() -> TestResult {
+  if AppError::from(CimdError::Fetch).code() != OAuthErrorCode::TemporarilyUnavailable {
+    return Err(TestError::Unexpected(
+      "transient fetch must be temporarily_unavailable".to_owned(),
+    ));
+  }
+  for terminal in [
+    CimdError::FetchRejected,
+    CimdError::InvalidJson,
+    CimdError::ClientIdMismatch,
+    CimdError::UnsupportedAuthMethod,
+    CimdError::JwksRequired,
+    CimdError::JwksBothPresent,
+    CimdError::InvalidJwksUri,
+    CimdError::InvalidRedirectUri,
+    CimdError::UnsupportedGrantType,
+    CimdError::UnsupportedResponseType,
+    CimdError::UnknownScope,
+    CimdError::InvalidClientIdUrl,
+  ] {
+    if AppError::from(terminal).code() != OAuthErrorCode::InvalidClient {
+      return Err(TestError::Unexpected(
+        "terminal CIMD failure must map to invalid_client".to_owned(),
+      ));
+    }
+  }
+
+  let limits = CimdLimits {
+    max_bytes: 5_120,
+    timeout: Duration::from_secs(1),
+    cache_min_secs: 60,
+    cache_max_secs: 900,
+  };
+  let cases = [
+    (
+      CacheControl {
+        no_store: false,
+        no_cache: false,
+        max_age_secs: Some(86_400),
+      },
+      900,
+    ),
+    (
+      CacheControl {
+        no_store: false,
+        no_cache: false,
+        max_age_secs: Some(1),
+      },
+      60,
+    ),
+    (
+      CacheControl {
+        no_store: false,
+        no_cache: false,
+        max_age_secs: Some(0),
+      },
+      0,
+    ),
+    (
+      CacheControl {
+        no_store: false,
+        no_cache: false,
+        max_age_secs: None,
+      },
+      900,
+    ),
+    (
+      CacheControl {
+        no_store: true,
+        no_cache: false,
+        max_age_secs: Some(300),
+      },
+      0,
+    ),
+    (
+      CacheControl {
+        no_store: false,
+        no_cache: true,
+        max_age_secs: Some(300),
+      },
+      0,
+    ),
+  ];
+  for (cache, expected) in cases {
+    if effective_cache_ttl_secs(cache, limits) != expected {
+      return Err(TestError::Unexpected(format!(
+        "cache {cache:?} must clamp to {expected}"
+      )));
+    }
+  }
+  Ok(())
+}
+
+/// CIMD -03 §4.5/§6.2: the cache key derives only from the byte-for-byte
+/// Client Identifier URL (plus the state prefix), never headers/cookies/user.
+#[test]
+fn cimd_cache_key_is_url_only() -> TestResult {
+  let prefix = "oauth:{state}:";
+  let url = "https://client.example/cimd.json";
+  let expected = format!("{prefix}cimd:{}", sha256_hex(url.as_bytes()));
+  if cache_key(prefix, url) != expected {
+    return Err(TestError::Unexpected(
+      "cache key must be sha256 of the URL under the state prefix".to_owned(),
+    ));
+  }
+  if cache_key(prefix, url) == cache_key(prefix, "https://client.example/CIMD.json") {
+    return Err(TestError::Unexpected(
+      "cache key must preserve URL byte case".to_owned(),
+    ));
+  }
+  if cache_key(prefix, url).contains(url) {
+    return Err(TestError::Unexpected(
+      "cache key must not contain the raw URL".to_owned(),
+    ));
+  }
+  Ok(())
+}
+
+/// The document cache TTL written to Redis is the Clamp from Cache-Control:
+/// an origin advertising a year cannot pin the document beyond
+/// `cimd_cache_max_secs`, and a no-store document is not cached at all.
+#[tokio::test]
+async fn cimd_resolve_clamps_persisted_cache_ttl() -> TestResult {
+  let manager = crate::test_support::redis_manager()
+    .await
+    .map_err(|error| TestError::Unexpected(format!("shared redis: {error}")))?;
+  let mut conn = RedisConn::Single(manager);
+  let (prefix, _ratelimit) = crate::test_support::unique_prefixes();
+  let url = "https://client.invalid/ttl.json";
+  let mut document = parse(document_value(url, &["https://client.invalid/cb"]))?;
+  document.cache_ttl_secs = Some(86_400);
+  let fetcher: CimdFetcher = Arc::new(move |_url: &str, _limits: CimdLimits| {
+    let document = document.clone();
+    boxed(async move { Ok(document) })
+  });
+  let enabled = scopes();
+  let limits = CimdLimits {
+    max_bytes: 5_120,
+    timeout: Duration::from_secs(1),
+    cache_min_secs: 60,
+    cache_max_secs: 900,
+  };
+  let store = store_for(&prefix);
+  resolve(
+    &mut conn,
+    &store,
+    url,
+    &CimdValidation {
+      enabled_scopes: &enabled,
+      allow_localhost: false,
+    },
+    limits,
+    &fetcher,
+  )
+  .await
+  .map_err(|error| TestError::Unexpected(format!("resolve: {error}")))?;
+  let ttl: i64 = redis::cmd("TTL")
+    .arg(cache_key(&prefix, url))
+    .query_async(&mut conn)
+    .await
+    .map_err(|error| TestError::Unexpected(format!("ttl: {error}")))?;
+  if ttl <= 0 || ttl > 900 {
+    return Err(TestError::Unexpected(format!(
+      "persisted TTL must be clamped <= 900, got {ttl}"
+    )));
   }
   Ok(())
 }

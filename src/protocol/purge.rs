@@ -27,7 +27,7 @@ use std::collections::{HashMap, HashSet};
 use crate::db::user_repo::normalize_email;
 use crate::error::AppError;
 use crate::state::RedisConn;
-use crate::store::{Store, StoreError, grants, sha256_hex};
+use crate::store::{Store, StoreError, durability_barrier, grants, sha256_hex};
 
 /// How many records one subject purge removed, per key kind.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -258,6 +258,62 @@ pub async fn purge_sibling_sessions(
     }
   }
   Ok(revoked)
+}
+
+/// Delete every grant family and standalone refresh record whose `client_id`
+/// names `client_id`.
+///
+/// CIMD -03 §6.1: a terminal `client_id` mismatch SHOULD invalidate the
+/// client's outstanding refresh tokens immediately. Grant families cascade
+/// through [`grants::revoke`] (deleting member access/refresh/JWT markers and
+/// the grant record); any orphaned standalone refresh records are deleted and
+/// a durability barrier is applied. A Redis failure propagates fail-closed so
+/// the caller never proceeds with a stale grant set.
+///
+/// # Errors
+///
+/// Returns a fail-closed store failure when Redis is unavailable.
+pub async fn purge_client_grants(
+  conn: &mut RedisConn,
+  store: &Store,
+  client_id: &str,
+) -> Result<u64, AppError> {
+  let mut removed = 0_u64;
+  let grant_prefix = store.grant_key_prefix();
+  let mut grant_ids = Vec::new();
+  for key in scan_keys(conn, &grant_prefix).await? {
+    if key.ends_with(":tokens") {
+      continue;
+    }
+    let fields = read_fields(conn, &key).await?;
+    if fields.get("client_id").is_some_and(|id| id == client_id)
+      && let Some(grant_id) = key.strip_prefix(&grant_prefix)
+    {
+      grant_ids.push(grant_id.to_owned());
+    }
+  }
+  for grant_id in &grant_ids {
+    let deleted = grants::revoke(conn, store, grant_id)
+      .await
+      .map_err(AppError::from)?;
+    removed = removed.saturating_add(deleted);
+  }
+
+  let refresh_prefix = store.refresh_key_prefix();
+  let mut standalone = 0_u64;
+  for key in scan_keys(conn, &refresh_prefix).await? {
+    let fields = read_fields(conn, &key).await?;
+    if fields.get("client_id").is_some_and(|id| id == client_id) {
+      del_key(conn, &key).await?;
+      standalone = standalone.saturating_add(1);
+    }
+  }
+  if standalone > 0 {
+    durability_barrier(conn, store)
+      .await
+      .map_err(AppError::from)?;
+  }
+  Ok(removed.saturating_add(standalone))
 }
 
 /// Whether a record's `subject` field names this user by email or id.

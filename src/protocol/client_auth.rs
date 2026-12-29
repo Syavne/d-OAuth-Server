@@ -250,17 +250,25 @@ fn invalid_client_for(used_basic: bool) -> AppError {
 /// document materialized as a synthetic client (CIMD draft §3/§4.1), else
 /// `invalid_client` (never reveal whether the id exists).
 ///
-/// A CIMD fetch or validation failure maps per [`cimd::CimdError`]
-/// (`invalid_client_metadata`, `invalid_redirect_uri`, or fail-closed `503`),
-/// not to `invalid_client`: the id named a document, but the document itself
-/// is unusable.
+/// A CIMD transient fetch failure maps to a retryable `503
+/// temporarily_unavailable`; a terminal document failure maps to
+/// `invalid_client` (CIMD -03 §6.1).
 async fn lookup_client(
   stores: &mut AuthStores<'_>,
   cimd: Option<cimd::CimdSettings<'_>>,
   client_id: &str,
   used_basic: bool,
 ) -> Result<Client, AppError> {
-  match cimd::resolve_client(stores.pool, stores.keys, stores.conn, cimd, client_id).await {
+  match cimd::resolve_client(
+    stores.pool,
+    stores.keys,
+    stores.conn,
+    stores.store,
+    cimd,
+    client_id,
+  )
+  .await
+  {
     Ok(Some(client)) => Ok(client),
     Ok(None) => Err(invalid_client_for(used_basic)),
     Err(error) => Err(AppError::from(error)),

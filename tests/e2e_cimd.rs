@@ -118,15 +118,18 @@ fn none_document(url: &str, dpop_bound: bool) -> CimdDocument {
     client_id: url.to_owned(),
     redirect_uris: vec![REDIRECT.to_owned()],
     token_endpoint_auth_method: Some("none".to_owned()),
+    token_endpoint_auth_methods_supported: None,
     grant_types: Some(vec![
       "authorization_code".to_owned(),
       "refresh_token".to_owned(),
     ]),
+    response_types: None,
     scope: Some(SCOPE.to_owned()),
     jwks: None,
     jwks_uri: None,
     client_name: None,
     dpop_bound_access_tokens: Some(dpop_bound),
+    cache_ttl_secs: None,
   }
 }
 
@@ -136,15 +139,18 @@ fn private_key_document(url: &str, jwks: Value) -> CimdDocument {
     client_id: url.to_owned(),
     redirect_uris: vec![REDIRECT.to_owned()],
     token_endpoint_auth_method: Some("private_key_jwt".to_owned()),
+    token_endpoint_auth_methods_supported: None,
     grant_types: Some(vec![
       "authorization_code".to_owned(),
       "refresh_token".to_owned(),
     ]),
+    response_types: None,
     scope: Some(SCOPE.to_owned()),
     jwks: Some(jwks),
     jwks_uri: None,
     client_name: None,
     dpop_bound_access_tokens: Some(false),
+    cache_ttl_secs: None,
   }
 }
 
@@ -370,7 +376,7 @@ async fn e2e_cimd_authorize_login_consent_token() -> Result<(), TestError> {
     format!("tokens must carry the document scope, got {tokens}"),
   )?;
 
-  // A second authorize inside the 15-minute TTL is a cache hit: zero fetches.
+  // A second authorize inside the cache TTL is a cache hit: zero fetches.
   let (challenge, _) = oauth2_pkce();
   let proof = browser.dpop.proof(
     "GET",
@@ -536,7 +542,8 @@ async fn e2e_cimd_private_key_jwt_par_jar_positive() -> Result<(), TestError> {
 #[tokio::test]
 async fn e2e_cimd_invalid_documents_fail_closed() -> Result<(), TestError> {
   let mut jwks_uri = none_document("https://cimd.example.test/jwks-uri.json", false);
-  jwks_uri.jwks_uri = Some("https://keys.example.test/jwks.json".to_owned());
+  jwks_uri.token_endpoint_auth_method = Some("private_key_jwt".to_owned());
+  jwks_uri.jwks_uri = Some("http://keys.example.test/jwks.json".to_owned());
 
   let mut unsupported = none_document("https://cimd.example.test/unsupported-method.json", false);
   unsupported.token_endpoint_auth_method = Some("client_secret_basic".to_owned());
@@ -551,22 +558,22 @@ async fn e2e_cimd_invalid_documents_fail_closed() -> Result<(), TestError> {
     (
       "https://cimd.example.test/jwks-uri.json",
       jwks_uri,
-      "invalid_client_metadata",
+      "invalid_client",
     ),
     (
       "https://cimd.example.test/unsupported-method.json",
       unsupported,
-      "invalid_client_metadata",
+      "invalid_client",
     ),
     (
       "https://cimd.example.test/wildcard.json",
       wildcard,
-      "invalid_redirect_uri",
+      "invalid_client",
     ),
     (
       "https://cimd.example.test/mismatch.json",
       mismatch,
-      "invalid_client_metadata",
+      "invalid_client",
     ),
   ];
 
@@ -666,6 +673,66 @@ async fn e2e_cimd_registered_row_wins_and_inactive_is_dead() -> Result<(), TestE
   ensure(
     disabled_count == 0,
     format!("a disabled CIMD feature must not fetch, got {disabled_count}"),
+  )?;
+  Ok(())
+}
+
+/// CIMD -03 §6.1 at the token endpoint: a terminal document failure is
+/// `invalid_client` (400), a transient fetch failure is `503
+/// temporarily_unavailable`, and `/authorize` still renders a no-redirect
+/// error page for both classes.
+#[tokio::test]
+async fn e2e_cimd_token_error_classes_and_authorize_no_redirect() -> Result<(), TestError> {
+  let terminal_url = "https://cimd.example.test/token-terminal.json";
+  let mut mismatch = none_document(terminal_url, false);
+  mismatch.client_id = "https://cimd.example.test/token-other.json".to_owned();
+  let (fetcher, _) = document_fetcher(terminal_url, mismatch);
+  let world = cimd_world(fetcher, true).await?;
+  let params = [
+    ("grant_type", "authorization_code"),
+    ("client_id", terminal_url),
+    ("code", "x"),
+  ];
+  let (status, _, body) = world.post_form("/token", &params, None, &[]).await?;
+  ensure(
+    status == reqwest::StatusCode::BAD_REQUEST && body.contains("\"error\":\"invalid_client\""),
+    format!("terminal mismatch at /token must be invalid_client: {status} {body}"),
+  )?;
+  let (challenge, _) = oauth2_pkce();
+  let (status, headers, body) = world
+    .get(&authorize_path(terminal_url, &challenge), &[])
+    .await?;
+  ensure_error_page(status, &body, "invalid_client")?;
+  ensure(
+    !headers.contains_key(reqwest::header::LOCATION),
+    "a terminal CIMD failure must never redirect".to_owned(),
+  )?;
+
+  let transient_url = "https://cimd.example.test/token-transient.json";
+  let (fetcher, _) = failing_fetcher();
+  let world = cimd_world(fetcher, true).await?;
+  let params = [
+    ("grant_type", "authorization_code"),
+    ("client_id", transient_url),
+    ("code", "x"),
+  ];
+  let (status, _, body) = world.post_form("/token", &params, None, &[]).await?;
+  ensure(
+    status == reqwest::StatusCode::SERVICE_UNAVAILABLE
+      && body.contains("\"error\":\"temporarily_unavailable\""),
+    format!("transient fetch failure at /token must be 503: {status} {body}"),
+  )?;
+  let (challenge, _) = oauth2_pkce();
+  let (status, headers, _) = world
+    .get(&authorize_path(transient_url, &challenge), &[])
+    .await?;
+  ensure(
+    status == reqwest::StatusCode::SERVICE_UNAVAILABLE,
+    format!("transient failure at /authorize must be 503, got {status}"),
+  )?;
+  ensure(
+    !headers.contains_key(reqwest::header::LOCATION),
+    "a transient CIMD failure must never redirect".to_owned(),
   )?;
   Ok(())
 }

@@ -112,6 +112,8 @@ fn cimd_deps_of(h: &mut Harness) -> ConsentDeps<'_> {
       max_bytes: 5_120,
       timeout: Duration::from_secs(2),
       allow_localhost: false,
+      cache_min_secs: 60,
+      cache_max_secs: 900,
       fetcher: cimd::ssrf_fetcher(),
     }),
   }
@@ -284,12 +286,15 @@ async fn consent_cimd_client_without_row_loads_and_approves() -> TestResult {
     client_id: client_id_url.to_owned(),
     redirect_uris: vec!["https://client.example.test/cb".to_owned()],
     token_endpoint_auth_method: Some("none".to_owned()),
+    token_endpoint_auth_methods_supported: None,
     grant_types: Some(vec!["authorization_code".to_owned()]),
+    response_types: None,
     scope: Some("orders:read".to_owned()),
     jwks: None,
     jwks_uri: None,
     client_name: Some("CIMD Test App".to_owned()),
     dpop_bound_access_tokens: Some(true),
+    cache_ttl_secs: None,
   };
   seed_cimd(&mut h, client_id_url, &document).await?;
   let record = PendingAuth {

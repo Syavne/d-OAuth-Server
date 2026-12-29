@@ -55,12 +55,36 @@ pub enum SsrfError {
   /// The fetch itself failed (connect, TLS, or timeout).
   #[error("fetch failed")]
   FetchFailed,
-  /// The response status was not successful.
-  #[error("fetch returned an unsuccessful status")]
-  BadStatus,
+  /// The response status was not successful; carries the HTTP status code.
+  #[error("fetch returned an unsuccessful status: {0}")]
+  BadStatus(u16),
   /// The response exceeded the configured size cap.
   #[error("fetch response exceeds the size limit")]
   TooLarge,
+}
+
+/// Cache headers extracted from a guarded response (RFC 9111 subset).
+///
+/// Only the directives the CIMD cache needs are modelled: `no-store` /
+/// `private` and `no-cache` suppress reuse entirely; `s-maxage` takes
+/// precedence over `max-age` for this shared cache.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CacheControl {
+  /// `Cache-Control: no-store` or `private`: never store the response.
+  pub no_store: bool,
+  /// `Cache-Control: no-cache`: must revalidate before reuse.
+  pub no_cache: bool,
+  /// Effective freshness lifetime in seconds (`s-maxage` else `max-age`).
+  pub max_age_secs: Option<u64>,
+}
+
+/// A guarded fetch result: body bytes plus parsed cache directives.
+#[derive(Debug)]
+pub struct GuardedResponse {
+  /// Response body, bounded by the caller's `max_bytes`.
+  pub bytes: Vec<u8>,
+  /// Parsed `Cache-Control` directives.
+  pub cache: CacheControl,
 }
 
 /// Whether `ip` is forbidden as a server-side fetch target.
@@ -197,7 +221,11 @@ pub fn validate_fetch_url(raw: &str) -> Result<reqwest::Url, SsrfError> {
 /// A DNS-rebinding hostname that resolves to a mix of public and blocked
 /// addresses is denied outright: any blocked address fails the whole host.
 pub async fn check_fetch_host(host: &str, port: u16) -> Result<Vec<SocketAddr>, SsrfError> {
-  if let Ok(literal) = host.parse::<IpAddr>() {
+  let literal_host = host
+    .strip_prefix('[')
+    .and_then(|inner| inner.strip_suffix(']'))
+    .unwrap_or(host);
+  if let Ok(literal) = literal_host.parse::<IpAddr>() {
     if is_blocked_ip(&literal) {
       return Err(SsrfError::BlockedTarget);
     }
@@ -259,6 +287,24 @@ pub async fn fetch_guarded_bytes_with(
   max_bytes: usize,
   timeout: Duration,
 ) -> Result<Vec<u8>, SsrfError> {
+  fetch_guarded_response_with(raw, max_bytes, timeout, false)
+    .await
+    .map(|response| response.bytes)
+}
+
+/// Fetch `raw` through the full SSRF guard and return the body plus parsed
+/// `Cache-Control` directives. When `accept_json` is true the request sends
+/// `Accept: application/json`.
+///
+/// # Errors
+///
+/// Returns [`SsrfError`] on any guard, DNS, fetch, status, or size failure.
+pub async fn fetch_guarded_response_with(
+  raw: &str,
+  max_bytes: usize,
+  timeout: Duration,
+  accept_json: bool,
+) -> Result<GuardedResponse, SsrfError> {
   if timeout.is_zero() {
     return Err(SsrfError::FetchFailed);
   }
@@ -270,7 +316,7 @@ pub async fn fetch_guarded_bytes_with(
     .await
     .map_err(|_| SsrfError::FetchFailed)??;
   let left = remaining_budget(deadline).ok_or(SsrfError::FetchFailed)?;
-  fetch_pinned(&url, &host, &addrs, max_bytes, left).await
+  fetch_pinned_response(&url, &host, &addrs, max_bytes, left, accept_json).await
 }
 
 /// The post-guard network step shared by every guarded fetch: an `https` GET
@@ -278,6 +324,7 @@ pub async fn fetch_guarded_bytes_with(
 /// body cap. The connection is pinned to `addrs` for a hostname
 /// (`resolve_to_addrs`); an IP literal needs no DNS and connects to the
 /// already-validated literal.
+#[cfg(test)]
 async fn fetch_pinned(
   url: &reqwest::Url,
   host: &str,
@@ -285,24 +332,43 @@ async fn fetch_pinned(
   max_bytes: usize,
   timeout: Duration,
 ) -> Result<Vec<u8>, SsrfError> {
+  fetch_pinned_response(url, host, addrs, max_bytes, timeout, false)
+    .await
+    .map(|response| response.bytes)
+}
+
+/// [`fetch_pinned`] with optional JSON `Accept` and response cache headers.
+async fn fetch_pinned_response(
+  url: &reqwest::Url,
+  host: &str,
+  addrs: &[SocketAddr],
+  max_bytes: usize,
+  timeout: Duration,
+  accept_json: bool,
+) -> Result<GuardedResponse, SsrfError> {
   let builder = reqwest::Client::builder()
     .redirect(Policy::none())
     .timeout(timeout)
     .no_proxy();
-  let builder = if host.parse::<IpAddr>().is_ok() {
+  let literal_host = host
+    .strip_prefix('[')
+    .and_then(|inner| inner.strip_suffix(']'))
+    .unwrap_or(host);
+  let builder = if literal_host.parse::<IpAddr>().is_ok() {
     builder
   } else {
     builder.resolve_to_addrs(host, addrs)
   };
   let client = builder.build().map_err(|_| SsrfError::FetchFailed)?;
-  let mut response = client
-    .get(url.clone())
-    .send()
-    .await
-    .map_err(|_| SsrfError::FetchFailed)?;
-  if !response.status().is_success() {
-    return Err(SsrfError::BadStatus);
+  let mut request = client.get(url.clone());
+  if accept_json {
+    request = request.header(reqwest::header::ACCEPT, "application/json");
   }
+  let mut response = request.send().await.map_err(|_| SsrfError::FetchFailed)?;
+  if !response.status().is_success() {
+    return Err(SsrfError::BadStatus(response.status().as_u16()));
+  }
+  let cache = parse_cache_control(response.headers());
   let mut body = Vec::new();
   while let Some(chunk) = response.chunk().await.map_err(|_| SsrfError::FetchFailed)? {
     body.extend_from_slice(&chunk);
@@ -310,7 +376,47 @@ async fn fetch_pinned(
       return Err(SsrfError::TooLarge);
     }
   }
-  Ok(body)
+  Ok(GuardedResponse { bytes: body, cache })
+}
+
+/// Parse the RFC 9111 directives relevant to a shared response cache.
+fn parse_cache_control(headers: &reqwest::header::HeaderMap) -> CacheControl {
+  let mut cache = CacheControl::default();
+  let Some(raw) = headers
+    .get(reqwest::header::CACHE_CONTROL)
+    .and_then(|value| value.to_str().ok())
+  else {
+    return cache;
+  };
+  let mut max_age = None;
+  let mut s_maxage = None;
+  for directive in raw.split(',') {
+    let directive = directive.trim();
+    if directive.is_empty() {
+      continue;
+    }
+    let (name, value) = match directive.split_once('=') {
+      Some((name, value)) => (name.trim(), Some(value.trim().trim_matches('"').to_owned())),
+      None => (directive, None),
+    };
+    match name.to_ascii_lowercase().as_str() {
+      "no-store" | "private" => cache.no_store = true,
+      "no-cache" => cache.no_cache = true,
+      "max-age" => {
+        if let Some(parsed) = value.as_deref().and_then(|v| v.parse::<u64>().ok()) {
+          max_age = Some(parsed);
+        }
+      }
+      "s-maxage" => {
+        if let Some(parsed) = value.as_deref().and_then(|v| v.parse::<u64>().ok()) {
+          s_maxage = Some(parsed);
+        }
+      }
+      _ => {}
+    }
+  }
+  cache.max_age_secs = s_maxage.or(max_age);
+  cache
 }
 
 /// Fetch `raw` through the guard and parse the body as JSON.
@@ -320,6 +426,6 @@ async fn fetch_pinned(
 /// Returns [`SsrfError`] on any guard/fetch failure or when the body is not
 /// valid JSON.
 pub async fn fetch_guarded_json(raw: &str) -> Result<serde_json::Value, SsrfError> {
-  let bytes = fetch_guarded_bytes(raw).await?;
-  serde_json::from_slice(&bytes).map_err(|_| SsrfError::FetchFailed)
+  let response = fetch_guarded_response_with(raw, SSRF_MAX_BYTES, SSRF_TIMEOUT, true).await?;
+  serde_json::from_slice(&response.bytes).map_err(|_| SsrfError::FetchFailed)
 }

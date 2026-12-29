@@ -246,6 +246,8 @@ async fn authorize_entry(
       token_prefix: &state.config.redis.token_key_prefix,
       max_bytes: state.config.cimd_max_bytes,
       timeout: state.config.cimd_fetch_timeout,
+      cache_min_secs: state.config.cimd_cache_min.as_secs(),
+      cache_max_secs: state.config.cimd_cache_max.as_secs(),
       fetcher: state.cimd_fetcher.clone(),
     }),
     query: &query,

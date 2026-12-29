@@ -957,12 +957,15 @@ fn cimd_document(url: &str, redirect_uris: &[&str], scope: &str) -> cimd::CimdDo
     client_id: url.to_owned(),
     redirect_uris: redirect_uris.iter().map(|uri| (*uri).to_owned()).collect(),
     token_endpoint_auth_method: Some("none".to_owned()),
+    token_endpoint_auth_methods_supported: None,
     grant_types: Some(vec!["authorization_code".to_owned()]),
+    response_types: None,
     scope: Some(scope.to_owned()),
     jwks: None,
     jwks_uri: None,
     client_name: None,
     dpop_bound_access_tokens: None,
+    cache_ttl_secs: None,
   }
 }
 
@@ -981,6 +984,8 @@ fn cimd_settings(prefix: &str) -> super::CimdRequest<'_> {
     token_prefix: prefix,
     max_bytes: 5_120,
     timeout: Duration::from_secs(2),
+    cache_min_secs: 60,
+    cache_max_secs: 900,
     fetcher: cimd::ssrf_fetcher(),
   }
 }
@@ -1090,7 +1095,7 @@ async fn authorize_accepts_cimd_public() -> TestResult {
   {
     Ok(_) => Err("shared-secret CIMD document was accepted".into()),
     Err(failure) => {
-      assert_eq!(failure.code(), OAuthErrorCode::InvalidClientMetadata);
+      assert_eq!(failure.code(), OAuthErrorCode::InvalidClient);
       Ok(())
     }
   }
@@ -1165,7 +1170,7 @@ async fn authorize_accepts_cimd_localhost_when_flag_on() -> TestResult {
   {
     Ok(_) => Err("CIMD localhost redirect was accepted with the flag off".into()),
     Err(failure) => {
-      assert_eq!(failure.code(), OAuthErrorCode::InvalidRedirectUri);
+      assert_eq!(failure.code(), OAuthErrorCode::InvalidClient);
       Ok(())
     }
   }

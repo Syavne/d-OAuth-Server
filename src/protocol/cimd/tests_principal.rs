@@ -52,7 +52,7 @@ use crate::protocol::token::grants::authorization_code::{
 use crate::protocol::token::grants::refresh_token::{RefreshInput, refresh};
 use crate::protocol::token::{ClientKind, SenderProof, TokenFormat, TokenService};
 use crate::state::RedisConn;
-use crate::store::Store;
+use crate::store::{Store, sha256_hex};
 
 /// Test body result (no `unwrap`/`expect` under the deny lints).
 type TestResult = Result<(), TestError>;
@@ -171,6 +171,8 @@ fn auth_ctx_for<'a>(endpoint: &'a str, token_prefix: &'a str) -> AuthContext<'a>
       max_bytes: 5_120,
       timeout: Duration::from_secs(2),
       allow_localhost: false,
+      cache_min_secs: 60,
+      cache_max_secs: 900,
       fetcher: ssrf_fetcher(),
     }),
   }
@@ -202,12 +204,15 @@ fn document(
     client_id: url.to_owned(),
     redirect_uris: vec![REDIRECT.to_owned()],
     token_endpoint_auth_method: method.map(str::to_owned),
+    token_endpoint_auth_methods_supported: None,
     grant_types: Some(grants.iter().map(|grant| (*grant).to_owned()).collect()),
+    response_types: None,
     scope: Some(scope.to_owned()),
     jwks,
     jwks_uri: None,
     client_name: None,
     dpop_bound_access_tokens: Some(dpop),
+    cache_ttl_secs: None,
   }
 }
 
@@ -380,6 +385,8 @@ async fn redeem(
       max_bytes: 5_120,
       timeout: Duration::from_secs(2),
       allow_localhost: false,
+      cache_min_secs: 60,
+      cache_max_secs: 900,
       fetcher: ssrf_fetcher(),
     }),
     now_unix: now,
@@ -443,6 +450,213 @@ async fn token_accepts_cimd_private_key_jwt() -> TestResult {
   Ok(())
 }
 
+/// CIMD -03 §5: a `private_key_jwt` document with only a `jwks_uri` resolves
+/// and authenticates when the remote JWKS is cached; the assertion path is
+/// covered end to end.
+#[tokio::test]
+async fn token_accepts_cimd_jwks_uri_with_cached_jwks() -> TestResult {
+  let mut h = harness().await?;
+  let url = unique("jwksuri");
+  let jwks_uri = "https://keys.example.test/jwks.json";
+  let key = DocKey::generate("jwks-uri-key")?;
+  let mut document = document(
+    &url,
+    Some("private_key_jwt"),
+    &["authorization_code", "refresh_token"],
+    "api:read",
+    None,
+    false,
+  );
+  document.jwks_uri = Some(jwks_uri.to_owned());
+  seed_cimd(&mut h, &url, &document).await?;
+  let cache_key = h.store.client_jwks_key(&sha256_hex(jwks_uri.as_bytes()));
+  let payload = serde_json::to_string(&key.jwks)
+    .map_err(|error| TestError::Unexpected(format!("jwks serialize: {error}")))?;
+  redis::cmd("SET")
+    .arg(&cache_key)
+    .arg(payload)
+    .arg("EX")
+    .arg(300)
+    .query_async::<()>(&mut h.conn)
+    .await?;
+  let issued = issue_code(&mut h, &url, CodeClientKind::Confidential, false, None).await?;
+  let assertion = key.assertion(
+    "jwks-uri-key",
+    &url,
+    &h.endpoint.clone(),
+    "cimd-jti-jwks-uri-1",
+  )?;
+  let tokens = redeem(
+    &mut h,
+    issued.code.as_str(),
+    &url,
+    Some(&assertion),
+    now_unix(),
+  )
+  .await
+  .map_err(|error| TestError::Unexpected(format!("jwks_uri redemption rejected: {error}")))?;
+  if tokens.access_token.is_empty() || tokens.refresh_token.is_none() {
+    return Err(TestError::Unexpected(
+      "jwks_uri client must mint access and refresh tokens".to_owned(),
+    ));
+  }
+  Ok(())
+}
+
+/// A blocked `jwks_uri` fails closed as `invalid_client` without a fetch.
+#[tokio::test]
+async fn cimd_jwks_uri_fetch_failure_fails_closed() -> TestResult {
+  let mut h = harness().await?;
+  let url = unique("jwksurifail");
+  let key = DocKey::generate("jwks-uri-fail-key")?;
+  let mut document = document(
+    &url,
+    Some("private_key_jwt"),
+    &["authorization_code", "refresh_token"],
+    "api:read",
+    None,
+    false,
+  );
+  document.jwks_uri = Some("https://127.0.0.1:9/jwks.json".to_owned());
+  seed_cimd(&mut h, &url, &document).await?;
+  let issued = issue_code(&mut h, &url, CodeClientKind::Confidential, false, None).await?;
+  let assertion = key.assertion(
+    "jwks-uri-fail-key",
+    &url,
+    &h.endpoint.clone(),
+    "cimd-jti-jwks-uri-fail-1",
+  )?;
+  match redeem(
+    &mut h,
+    issued.code.as_str(),
+    &url,
+    Some(&assertion),
+    now_unix(),
+  )
+  .await
+  {
+    Err(error) if error.code() == OAuthErrorCode::InvalidClient => Ok(()),
+    Err(error) => Err(TestError::Unexpected(format!(
+      "blocked jwks_uri must fail as invalid_client, got {}",
+      error.code()
+    ))),
+    Ok(_) => Err(TestError::Unexpected(
+      "blocked jwks_uri was accepted".to_owned(),
+    )),
+  }
+}
+
+/// CIMD -03 §6.1: a terminal `client_id` mismatch invalidates the client's
+/// outstanding refresh tokens immediately.
+#[tokio::test]
+async fn cimd_client_id_mismatch_purges_refresh_tokens() -> TestResult {
+  let mut h = harness().await?;
+  let url = unique("mismatchpurge");
+  seed_cimd(
+    &mut h,
+    &url,
+    &document(
+      &url,
+      Some("none"),
+      &["authorization_code", "refresh_token"],
+      "api:read",
+      None,
+      false,
+    ),
+  )
+  .await?;
+  let issued = issue_code(&mut h, &url, CodeClientKind::Public, false, None).await?;
+  let tokens = redeem(&mut h, issued.code.as_str(), &url, None, now_unix())
+    .await
+    .map_err(|error| TestError::Unexpected(format!("redemption rejected: {error}")))?;
+  let Some(refresh_token) = tokens.refresh_token else {
+    return Err(TestError::Unexpected(
+      "mismatch purge test needs a refresh token".to_owned(),
+    ));
+  };
+  let mut wrong = document(
+    &url,
+    Some("none"),
+    &["authorization_code", "refresh_token"],
+    "api:read",
+    None,
+    false,
+  );
+  wrong.client_id = "https://other.invalid/cimd.json".to_owned();
+  seed_cimd(&mut h, &url, &wrong).await?;
+  let token_prefix = h.token_prefix.clone();
+  let settings = CimdSettings {
+    token_prefix: &token_prefix,
+    max_bytes: 5_120,
+    timeout: Duration::from_secs(2),
+    allow_localhost: false,
+    cache_min_secs: 60,
+    cache_max_secs: 900,
+    fetcher: ssrf_fetcher(),
+  };
+  match resolve_client(
+    &h.pool,
+    &h.ring,
+    &mut h.conn,
+    &h.store,
+    Some(settings),
+    &url,
+  )
+  .await
+  {
+    Err(CimdError::ClientIdMismatch) => {}
+    Err(error) => {
+      return Err(TestError::Unexpected(format!(
+        "mismatch must be ClientIdMismatch, got {error}"
+      )));
+    }
+    Ok(_) => {
+      return Err(TestError::Unexpected(
+        "mismatched document resolved".to_owned(),
+      ));
+    }
+  }
+  let service = TokenService::new(&h.ttl, &h.ring)?;
+  let enabled = ScopeSet::parse("api:read")?;
+  let registered = ScopeSet::parse("api:read")?;
+  let entitled = ScopeSet::empty();
+  let proof = SenderProof {
+    dpop_jkt: None,
+    mtls_x5t_s256: None,
+  };
+  match refresh(
+    &mut h.conn,
+    &h.store,
+    &service,
+    &RefreshInput {
+      client_id: &url,
+      client_kind: ClientKind::Public,
+      dpop_required: false,
+      refresh_token: &refresh_token,
+      requested_scope: None,
+      requested_resources: &[],
+      proof: &proof,
+      enabled: &enabled,
+      client_registered: &registered,
+      user_entitled: &entitled,
+      token_format: TokenFormat::Opaque,
+      resource_indicators_enabled: false,
+      now_unix: now_unix(),
+    },
+  )
+  .await
+  {
+    Err(error) if error.code() == OAuthErrorCode::InvalidGrant => Ok(()),
+    Err(error) => Err(TestError::Unexpected(format!(
+      "purged refresh must be invalid_grant, got {}",
+      error.code()
+    ))),
+    Ok(_) => Err(TestError::Unexpected(
+      "refresh token survived client_id mismatch purge".to_owned(),
+    )),
+  }
+}
+
 /// A document declaring a shared-secret method never resolves: validation
 /// rejects it before any principal exists (CIMD draft §4.1).
 #[tokio::test]
@@ -474,9 +688,9 @@ async fn token_rejects_cimd_secret_method() -> TestResult {
   let token_prefix = h.token_prefix.clone();
   let ctx = auth_ctx_for(&endpoint, &token_prefix);
   match authenticate_client(&mut auth_stores(&mut h), &ctx, &req).await {
-    Err(error) if error.code() == OAuthErrorCode::InvalidClientMetadata => Ok(()),
+    Err(error) if error.code() == OAuthErrorCode::InvalidClient => Ok(()),
     Err(error) => Err(TestError::Unexpected(format!(
-      "secret-method doc must be invalid_client_metadata, got {}",
+      "secret-method doc must be invalid_client, got {}",
       error.code()
     ))),
     Ok(_) => Err(TestError::Unexpected(
@@ -670,6 +884,8 @@ async fn cimd_client_jar_or_par() -> TestResult {
     token_prefix: &token_prefix,
     max_bytes: 5_120,
     timeout: Duration::from_secs(2),
+    cache_min_secs: 60,
+    cache_max_secs: 900,
     fetcher: ssrf_fetcher(),
   };
   let pushed = {
@@ -715,6 +931,8 @@ async fn cimd_client_jar_or_par() -> TestResult {
       token_prefix: &h.token_prefix,
       max_bytes: 5_120,
       timeout: Duration::from_secs(2),
+      cache_min_secs: 60,
+      cache_max_secs: 900,
       fetcher: ssrf_fetcher(),
     }),
     query: &par_query,
@@ -762,6 +980,8 @@ async fn cimd_client_jar_or_par() -> TestResult {
       token_prefix: &h.token_prefix,
       max_bytes: 5_120,
       timeout: Duration::from_secs(2),
+      cache_min_secs: 60,
+      cache_max_secs: 900,
       fetcher: ssrf_fetcher(),
     }),
     query: &jar_query,
@@ -844,6 +1064,8 @@ async fn cimd_client_can_revoke() -> TestResult {
       max_bytes: 5_120,
       timeout: Duration::from_secs(2),
       allow_localhost: false,
+      cache_min_secs: 60,
+      cache_max_secs: 900,
       fetcher: ssrf_fetcher(),
     }),
     request_id: None,
@@ -969,6 +1191,8 @@ async fn cimd_none_cannot_introspect() -> TestResult {
       max_bytes: 5_120,
       timeout: Duration::from_secs(2),
       allow_localhost: false,
+      cache_min_secs: 60,
+      cache_max_secs: 900,
       fetcher: ssrf_fetcher(),
     }),
     service: &service,
@@ -1134,9 +1358,9 @@ async fn cimd_replayed_assertion_jti_rejected() -> TestResult {
   }
 }
 
-/// Fetch and validation failures map fail-closed: an unfetchable document is
-/// `invalid_client_metadata`, and a disabled feature keeps an `https://` id
-/// an unknown client.
+/// Fetch failures map fail-closed: a transient unfetchable document is a
+/// retryable `503 temporarily_unavailable`, and a disabled feature keeps an
+/// `https://` id an unknown client.
 #[tokio::test]
 async fn cimd_fetch_failure_maps_fail_closed() -> TestResult {
   let mut h = harness().await?;
@@ -1147,16 +1371,27 @@ async fn cimd_fetch_failure_maps_fail_closed() -> TestResult {
     max_bytes: 5_120,
     timeout: Duration::from_secs(2),
     allow_localhost: false,
+    cache_min_secs: 60,
+    cache_max_secs: 900,
     fetcher: ssrf_fetcher(),
   };
   // No cache seed: `.invalid` can never fetch, so this is a pure Fetch
   // failure (CIMD draft §5, fail-closed per Todo 19's mapping).
-  match resolve_client(&h.pool, &h.ring, &mut h.conn, Some(fetch_settings), &url).await {
+  match resolve_client(
+    &h.pool,
+    &h.ring,
+    &mut h.conn,
+    &h.store,
+    Some(fetch_settings),
+    &url,
+  )
+  .await
+  {
     Err(error) => {
       let app = AppError::from(error);
-      if app.code() != OAuthErrorCode::InvalidClientMetadata {
+      if app.code() != OAuthErrorCode::TemporarilyUnavailable {
         return Err(TestError::Unexpected(format!(
-          "fetch failure must be invalid_client_metadata, got {}",
+          "transient fetch failure must be temporarily_unavailable, got {}",
           app.code()
         )));
       }
@@ -1168,7 +1403,7 @@ async fn cimd_fetch_failure_maps_fail_closed() -> TestResult {
     }
   }
   // Disabled feature: the same id is an unknown client, exactly as today.
-  match resolve_client(&h.pool, &h.ring, &mut h.conn, None, &url).await {
+  match resolve_client(&h.pool, &h.ring, &mut h.conn, &h.store, None, &url).await {
     Ok(None) => Ok(()),
     Ok(Some(_)) => Err(TestError::Unexpected(
       "disabled cimd must not resolve".to_owned(),
@@ -1230,9 +1465,20 @@ async fn cimd_inactive_url_row_never_fetches() -> TestResult {
     max_bytes: 5_120,
     timeout: Duration::from_secs(2),
     allow_localhost: false,
+    cache_min_secs: 60,
+    cache_max_secs: 900,
     fetcher: ssrf_fetcher(),
   };
-  match resolve_client(&h.pool, &h.ring, &mut h.conn, Some(settings), &url).await {
+  match resolve_client(
+    &h.pool,
+    &h.ring,
+    &mut h.conn,
+    &h.store,
+    Some(settings),
+    &url,
+  )
+  .await
+  {
     Ok(None) => Ok(()),
     Ok(Some(_)) => Err(TestError::Unexpected(
       "inactive row must not resolve".to_owned(),
@@ -1306,6 +1552,8 @@ async fn cimd_inactive_registered_row_is_dead() -> TestResult {
       token_prefix: &h.token_prefix,
       max_bytes: 5_120,
       timeout: Duration::from_secs(2),
+      cache_min_secs: 60,
+      cache_max_secs: 900,
       fetcher,
     }),
     query: &query,

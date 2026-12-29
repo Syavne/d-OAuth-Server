@@ -318,6 +318,12 @@ impl Store {
     }
   }
 
+  /// Configured token keyspace prefix carrying the `{state}` hash tag.
+  #[must_use]
+  pub(crate) fn token_prefix(&self) -> &str {
+    &self.token_prefix
+  }
+
   /// The durability mode this store barriers on.
   #[must_use]
   pub fn durability(&self) -> DurabilityMode {
@@ -493,6 +499,13 @@ impl Store {
   #[must_use]
   pub fn cimd_cache_key(&self, url_hash: &str) -> String {
     self.token_key("cimd", url_hash)
+  }
+
+  /// Cached remote JWKS document key for a `jwks_uri` hash (loaded through
+  /// the SSRF guard on a miss and reused for five minutes).
+  #[must_use]
+  pub fn client_jwks_key(&self, uri_hash: &str) -> String {
+    self.token_key("jwks", uri_hash)
   }
 
   /// Rate-limit counter key for a hashed bucket (own `{rl}` keyspace).

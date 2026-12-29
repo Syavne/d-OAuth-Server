@@ -10,15 +10,22 @@ While the version stays below `1.0.0`, a minor bump may carry a breaking change.
 
 ### Added
 
-- Client ID metadata documents (CIMD): with `cimd_enabled` on, an `https://`
-  `client_id` resolves to a fetched, strictly validated metadata document with
-  no registration row and no initial-access token. The fetch is `https` only,
-  follows no redirects, pins DNS, disables the proxy, rejects
-  special-use/private/loopback targets, and caps the body (`cimd_max_bytes`)
-  and duration (`cimd_fetch_timeout_secs`); only `none` and `private_key_jwt`
-  are accepted, with inline `jwks` only and no wildcard redirect URIs.
-  Documents are cached under `{state}` for 15 minutes, with a 30-second
-  origin-failure negative cache and a 2-second invalid-document marker.
+- Client ID metadata documents (CIMD `-03`): with `cimd_enabled` on, an
+  `https://` `client_id` resolves to a fetched, strictly validated metadata
+  document with no registration row and no initial-access token. The fetch is
+  `https` only with `Accept: application/json`, follows no redirects, pins DNS,
+  disables the proxy, rejects special-use/private/loopback targets, and caps
+  the body (`cimd_max_bytes`) and duration (`cimd_fetch_timeout_secs`).
+  `token_endpoint_auth_methods_supported` is intersected with
+  `{none, private_key_jwt}` (the singular member remains a backward-compatible
+  fallback and must be a member when both exist); `private_key_jwt` accepts
+  exactly one of inline `jwks` or a guarded `jwks_uri` (remote key sets cached
+  five minutes under `{state}jwks:<sha256>`); `grant_types` and
+  `response_types` are intersected with what the server supports. Documents
+  cache under `{state}` honoring `Cache-Control` clamped to
+  `[cimd_cache_min_secs, cimd_cache_max_secs]` (new keys, defaults 60/900 s),
+  with a 30-second transient-failure negative cache and a 2-second terminal
+  invalid-document marker; the positive entry always wins over both markers.
 - RFC 8707 resource indicators: a repeated `resource` parameter on `/authorize`,
   `/par`, `/token`, `/device_authorization`, and `/introspect` (the last as a
   local RFC 7662 extension) binds the token audience to the enabled
@@ -196,6 +203,15 @@ While the version stays below `1.0.0`, a minor bump may carry a breaking change.
 
 ### Security
 
+- CIMD discovery failures are classified per CIMD `-03` §6.1: transient fetch
+  failures (network/TLS/timeout, DNS, 5xx/408/429) return `503
+  temporarily_unavailable` without discarding cached metadata or refresh
+  tokens; terminal fetch/validation failures return `invalid_client` and never
+  redirect from `/authorize`. A terminal `client_id` mismatch purges the URL's
+  outstanding grant families and standalone refresh tokens fail-closed via
+  `purge_client_grants`. The Client Identifier URL shape is validated before
+  fetch, and informative URI members (`client_uri`, `logo_uri`, `policy_uri`,
+  `tos_uri`) are deliberately neither fetched nor displayed.
 - `cookie` moved to 0.18.3, clearing RUSTSEC-2026-0594 (a `Key` nonce-reuse
   hazard after `fork`, reached through `axum-extra`'s cookie feature) from
   `cargo audit` and `cargo deny`.

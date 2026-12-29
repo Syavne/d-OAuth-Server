@@ -50,6 +50,10 @@ pub struct CimdRequest<'a> {
   pub max_bytes: usize,
   /// Total fetch budget (`config.cimd_fetch_timeout`).
   pub timeout: Duration,
+  /// Minimum effective cache lifetime (`cimd_cache_min_secs`).
+  pub cache_min_secs: u64,
+  /// Maximum effective cache lifetime (`cimd_cache_max_secs`).
+  pub cache_max_secs: u64,
   /// Document fetcher: the SSRF-guarded production fetch in handlers, an
   /// injected stub in tests. Cloned (never re-fetched) at each use. Crate
   /// private so the SSRF guard cannot be swapped by a downstream consumer.
@@ -427,9 +431,9 @@ pub async fn validate(mut input: AuthorizeInput<'_>) -> Result<ValidatedRequest,
 ///
 /// Returns `Ok(None)` when CIMD is disabled or `client_id` is not an
 /// `https://` URL, so the caller keeps the existing unknown-client behavior.
-/// A document that fails validation maps to its client-safe error
-/// (`invalid_client_metadata`/`invalid_redirect_uri`; a dependency outage is
-/// a fail-closed `503`).
+/// A document that fails validation maps to `invalid_client` (or a fail-closed
+/// `503` for a transient fetch or dependency outage), rendered as a direct
+/// no-redirect error page.
 ///
 /// # Errors
 ///
@@ -449,10 +453,12 @@ async fn resolve_cimd(
   let limits = cimd::CimdLimits {
     max_bytes: settings.max_bytes,
     timeout: settings.timeout,
+    cache_min_secs: settings.cache_min_secs,
+    cache_max_secs: settings.cache_max_secs,
   };
   let validated = cimd::resolve_with_catalog(
     input.conn,
-    settings.token_prefix,
+    input.store,
     input.pool,
     client_id,
     input.allow_localhost_redirect,

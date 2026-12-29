@@ -44,10 +44,11 @@ differ.
 | `oauth:{state}:loginfail:unknown:<sha256>` | Unknown-label bucket for one source IP (hashed IP only; no per-label keys, so label enumeration cannot spray the keyspace). | `ui::login::LOCKOUT_WINDOW` (15 min) |
 | `oauth:{state}:totp_replay:<fingerprint>` | TOTP used-code replay marker. The fingerprint is an HMAC under the token pepper (never the code itself), so a dump does not reveal the code. | 180 s (`USED_CODE_TTL`; fixed, 6× the 30 s step) |
 | `oauth:{state}:jwt:<jti-hash>` | JWT access-token kill marker (allowlist: a signed token is valid only while this hash is live). Carries `grant_id`, `client_id`, and the raw `subject` (email/user-id; empty for client-credentials), matching the `purge_subject` `subject` decoder. | `ttl.access_secs` (default 300s) |
-| `oauth:{state}:cimd:<sha256>` | Cached client-id-metadata document (keyed by a hash of the URL, never the raw URL). | 15 minutes |
-| `oauth:{state}:cimd:neg:<sha256>` | Negative cache for an origin-level CIMD fetch failure (network/TLS/non-2xx, timeout, non-JSON). | 30 seconds |
-| `oauth:{state}:cimd:invalid:<sha256>` | Short completion marker for a fresh-fetch CIMD validation failure, tagged `redirect` or `metadata` so a retry replays the original error class; waiters do not re-fetch a deterministically invalid document. | 2 seconds |
+| `oauth:{state}:cimd:<sha256>` | Cached client-id-metadata document (keyed by a hash of the byte-for-byte URL only, never the raw URL, header, cookie, or user). | Clamped `Cache-Control` lifetime in `[cimd_cache_min_secs, cimd_cache_max_secs]` (defaults 60–900 s); no freshness header uses the max; `no-store`/`private`/`no-cache`/`max-age=0` is not cached |
+| `oauth:{state}:cimd:neg:<sha256>` | Negative cache for a transient CIMD fetch failure (network/TLS/timeout, DNS, 5xx/408/429). | 30 seconds |
+| `oauth:{state}:cimd:invalid:<sha256>` | Short completion marker for a fresh-fetch terminal CIMD failure, tagged `redirect` or `metadata` so a retry replays the same `invalid_client` class; waiters do not re-fetch a deterministically invalid document. | 2 seconds |
 | `oauth:{state}:cimd:lock:<sha256>` | Single-flight fetcher election for one uncached CIMD URL; a random token is released with a compare-and-delete Lua script. | `cimd_fetch_timeout_secs` + 1 s (2–11 s) |
+| `oauth:{state}:jwks:<sha256>` | Cached remote client `jwks_uri` key set fetched through the SSRF guard for `private_key_jwt`. | 5 minutes |
 | `oauth:{rl}:ratelimit:<bucket-hash>` | Fixed-window rate-limit counter. | `rate_limit.window` (60s) |
 
 `<hash>` is a keyed hash for token lookups: tokens are opaque, so the server can

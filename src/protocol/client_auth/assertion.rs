@@ -21,7 +21,7 @@ use crate::{
   db::{Client, TokenEndpointAuthMethod},
   error::AppError,
   protocol::ssrf,
-  store::{self, dcr},
+  store::{self, StoreError, dcr},
 };
 
 /// Allowed client-assertion signing algorithms (matches the metadata
@@ -115,18 +115,52 @@ pub fn unverified_iss(assertion: &str) -> Option<String> {
     .map(str::to_owned)
 }
 
-/// Resolve the client's JWKS document: inline `jwks` preferred, else fetch
-/// `jwks_uri` through the SSRF guard. A client with neither is rejected.
-async fn resolve_jwks(client: &Client) -> Result<serde_json::Value, AppError> {
+/// Remote `jwks_uri` cache lifetime (five minutes, matching the published
+/// JWKS cache window).
+const JWKS_URI_CACHE_TTL_SECS: u64 = 300;
+
+/// Resolve the client's JWKS document: inline `jwks` preferred, else a cached
+/// or guarded fetch of `jwks_uri`. The fetched document is cached under
+/// `{state}jwks:<sha256(uri)>` for five minutes so the auth path never issues
+/// an unbounded fetch per request; a cache parse failure drops the entry and
+/// refetches. A client with neither is rejected.
+async fn resolve_jwks(
+  stores: &mut AuthStores<'_>,
+  client: &Client,
+) -> Result<serde_json::Value, AppError> {
   if let Some(inline) = client.jwks.clone() {
     return Ok(inline);
   }
-  if let Some(uri) = client.jwks_uri.as_deref() {
-    return ssrf::fetch_guarded_json(uri)
-      .await
-      .map_err(|_| AppError::invalid_client_non_basic());
+  let Some(uri) = client.jwks_uri.as_deref() else {
+    return Err(AppError::invalid_client_non_basic());
+  };
+  let key = stores
+    .store
+    .client_jwks_key(&store::sha256_hex(uri.as_bytes()));
+  let cached: Option<String> = redis::cmd("GET")
+    .arg(&key)
+    .query_async(stores.conn)
+    .await
+    .map_err(|error| AppError::from(StoreError::Redis(error)))?;
+  if let Some(raw) = cached {
+    if let Ok(document) = serde_json::from_str::<serde_json::Value>(&raw) {
+      return Ok(document);
+    }
+    let _: Result<i64, _> = redis::cmd("DEL").arg(&key).query_async(stores.conn).await;
   }
-  Err(AppError::invalid_client_non_basic())
+  let document = ssrf::fetch_guarded_json(uri)
+    .await
+    .map_err(|_| AppError::invalid_client_non_basic())?;
+  if let Ok(payload) = serde_json::to_string(&document) {
+    let _: Result<(), _> = redis::cmd("SET")
+      .arg(&key)
+      .arg(payload)
+      .arg("EX")
+      .arg(JWKS_URI_CACHE_TTL_SECS)
+      .query_async(stores.conn)
+      .await;
+  }
+  Ok(document)
 }
 
 /// Verify the assertion signature and claims (no I/O).
@@ -243,7 +277,7 @@ pub async fn authenticate(
   assertion_str: &str,
   ctx: &AuthContext<'_>,
 ) -> Result<AuthenticatedClient, AppError> {
-  let jwks_doc = resolve_jwks(client).await?;
+  let jwks_doc = resolve_jwks(stores, client).await?;
   let validated = validate_assertion(
     assertion_str,
     &jwks_doc,

@@ -93,6 +93,10 @@ pub(crate) struct RawConfig {
   pub cimd_fetch_timeout_secs: u64,
   #[serde(default = "default_cimd_max_bytes")]
   pub cimd_max_bytes: usize,
+  #[serde(default = "default_cimd_cache_min_secs")]
+  pub cimd_cache_min_secs: u64,
+  #[serde(default = "default_cimd_cache_max_secs")]
+  pub cimd_cache_max_secs: u64,
 }
 
 fn default_cimd_fetch_timeout_secs() -> u64 {
@@ -101,4 +105,12 @@ fn default_cimd_fetch_timeout_secs() -> u64 {
 
 fn default_cimd_max_bytes() -> usize {
   5_120
+}
+
+fn default_cimd_cache_min_secs() -> u64 {
+  60
+}
+
+fn default_cimd_cache_max_secs() -> u64 {
+  900
 }

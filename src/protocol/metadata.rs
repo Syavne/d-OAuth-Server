@@ -128,7 +128,7 @@ pub struct AuthorizationServerMetadata {
   /// Whether a `client_id` URL may name a Client ID Metadata Document.
   ///
   /// The CIMD draft's "Authorization Server Metadata" section
-  /// (`draft-ietf-oauth-client-id-metadata-document-02` §6) registers this
+  /// (`draft-ietf-oauth-client-id-metadata-document-03` §8) registers this
   /// Boolean in the RFC 8414 metadata document; it is emitted as `true` only
   /// when `cimd_enabled` is set and is ABSENT (not `false`) otherwise. Client
   /// interoperability requires it TOGETHER with `none` in

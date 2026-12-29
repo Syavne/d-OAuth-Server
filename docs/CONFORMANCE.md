@@ -27,7 +27,7 @@ Every row has the same shape:
 X-12  Client ID Metadata Documents        spec: CIMD §6, §10.7
 status: gated       gate: cimd_enabled=false      off: URL client_id behaves as an unknown client
 evidence: src/protocol/cimd.rs::resolve_client, cimd::CimdSettings
-tests:  cimd, e2e_cimd                            open: TODO-06, TODO-07, TODO-08, TODO-10, TODO-11
+tests:  cimd, e2e_cimd                            open: —
 ```
 
 Row id prefixes:
@@ -65,15 +65,15 @@ empty is not evidence; it is a TODO.
 
 ## Baseline
 
-Checked 2026-12-01. Re-verify before implementing anything in this file, and
+Checked 2026-12-29. Re-verify before implementing anything in this file, and
 update the checked date in the same commit as any pin change.
 
 | Spec | Pinned here | Upstream at check date | State | Action trigger |
 | --- | --- | --- | --- | --- |
-| OAuth 2.1 | `draft-ietf-oauth-v2-1-16` | `-17`, 2026-10-31 | WG document, no last call; WG milestone "submit to IESG" is Dec 2026 | Adoption of a new revision, or the first RFC release candidate |
+| OAuth 2.1 | `draft-ietf-oauth-v2-1-16` | `-18`, 2026-12-11 | WG document, no last call; WG milestone "submit to IESG" is Dec 2026 | Adoption of a new revision, or the first RFC release candidate |
 | JWT client auth | RFC 7523 | **RFC 10070**, Nov 2026, updates 7521/7522/7523/9126 | Published Standards Track | Already published; see TODO-01 and TODO-02 |
 | OAuth 2.0 for browser-based apps | RFC 10017 (applied informally) | RFC 10017; its requirements were folded into OAuth 2.1 `-17` §9 | Published | The `-17` §9 text is now in-spec, not advisory; enforced at config load |
-| CIMD | `draft-…client-id-metadata-document-02` | `-03`, 2026-11-02 | WG document | Adoption of `-03`; see TODO-06 … TODO-11, TODO-18 |
+| CIMD | `draft-…client-id-metadata-document-03` | `-03`, 2026-11-02 | WG document | Adoption of a new revision |
 | MCP authorization | `2026-07-28` | `2026-07-28` | Current | Any new MCP version; MCP pins OAuth 2.1 `-13`/`-14`, so this server is ahead of the platform it serves |
 | Protected Resource Metadata | RFC 9728 | `draft-mcguinness-oauth-rfc9728bis-02` | Individual draft | Adoption of the bis; see `W-08` |
 
@@ -131,13 +131,13 @@ from RFC 10070 and CIMD `-03`, not from `-17`.
 | X-03 | DPoP sender-constrained tokens | RFC 9449 | enforced | per-client `dpop_bound_access_tokens`; no global switch; `jti` replay marker with `SET NX`, `iat` window enforced | `jose/dpop.rs::verify_dpop` (constant-time `ath` compare, `jkt` thumbprint), `store/dcr.rs::claim_dpop_jti`, `token/types.rs::resolve_cnf` propagating `cnf.jkt` | `jose/dpop/tests.rs`, `e2e_flow`, `dpop_proof` | TODO-15 |
 | X-04 | Mutual-TLS client auth and certificate binding | RFC 8705 | enforced | per-client enrollment (`tls_client_auth_subject_dn`, `cert_thumbprint`) | `protocol/mtls.rs`, `mtls/select.rs`, `mtls/verifier.rs`; `cnf` carries `x5t#S256`, and a `jkt` binding reports `DPoP` in introspection | `tests/mtls.rs`, `e2e_mtls_grant`, `mtls_cert` | — |
 | X-05 | Token exchange | RFC 8693 | gated | `allow_token_exchange=false`, `token_exchange_allowlist=[]` | `token/grants/token_exchange.rs` | `e2e_token_exchange` | TODO-12 |
-| X-06 | Resource Indicators and audience binding | RFC 8707 | gated | `resource_indicators_enabled=false` → any `resource` is `invalid_target`, never silently dropped | `params.rs::validate_resources`, `db/resource_repo.rs` (exact match only, no wildcard or normalization), `cli/resource.rs`; the resolved audience is pinned into codes, PAR entries, and device records, refresh may narrow it but never widen it, and token exchange rejects the parameter outright | `params/tests.rs`, `e2e_stale_catalog`, `proptest_inputs` | — |
+| X-06 | Resource Indicators and audience binding | RFC 8707 | gated | `resource_indicators_enabled=false` → any `resource` is `invalid_target`, never silently dropped | `params.rs::validate_resources`, `db/resource_repo.rs` (exact match only, no wildcard or normalization), `cli/resource.rs`; the resolved audience is pinned into codes, PAR entries, and device records, refresh may narrow it but never widen it, token exchange rejects the parameter outright, and CIMD persisted state is scoped to `(client_id, resource)` (CIMD -03 §10.12) | `params/tests.rs`, `e2e_stale_catalog`, `proptest_inputs` | — |
 | X-07 | Token introspection | RFC 7662 | enforced | no switch; ownership-only, `none` auth rejected, live re-check of `users.disabled` and the catalog with no cache | `introspect.rs::introspect` | `introspect/tests.rs`, `e2e_abuse` | TODO-14 |
 | X-08 | Token revocation | RFC 7009 | enforced | no switch; unknown or foreign token is a 200 no-op | `revoke.rs::revoke_tokens` | `revoke/tests/*` | — |
 | X-09 | Device authorization grant, RFC 10027 `user_code` entropy | RFC 8628, RFC 10027 | enforced | per-client grant registration | `device.rs::mint_unique_user_code` (Crockford alphabet, collision retry), `store/device.rs`; `verification_uri_complete`, `slow_down`, one-time codes, short TTLs from `ttl.device_secs`, and polling rate limits | `device/tests.rs`, `e2e_device` | — |
 | X-10 | JWT access tokens (`at+jwt`) | RFC 9068 | gated | `jwt_access_tokens_enabled=false` **and** per-client `access_token_format`; `ES256` or `EdDSA` only | `jose/jwt_access.rs`, `token/dispatch.rs::resolve_token_format`, `jwks.rs` | `jwt_access`, `jwks` | — |
 | X-11 | Dynamic client registration and management | RFC 7591, RFC 7592 | gated | anonymous registration requires `allow_open_registration=true`; default requires a single-use initial access token; `dcr_redirect_policy=catalog` | `dcr.rs::authorize_caller`, `resolve_redirects`, `dcr/manage.rs` | `dcr/tests.rs`, `e2e_dcr`, `dcr_json` | — |
-| X-12 | Client ID Metadata Documents | CIMD `-02` | gated | `cimd_enabled=false`; one guarded `https` fetch, no redirects, byte and time caps, inline `jwks` only | `cimd.rs::resolve_client`, `cimd.rs::validate_client_id_url`, `protocol/ssrf.rs` | `cimd/tests*.rs`, `e2e_cimd`, `ssrf` | TODO-06, TODO-07, TODO-08, TODO-10, TODO-11, TODO-18 |
+| X-12 | Client ID Metadata Documents | CIMD `-03` | gated | `cimd_enabled=false`; one guarded `https` fetch with `Accept: application/json`, no redirects, byte/time caps, `Cache-Control` TTL clamped to `[cimd_cache_min_secs, cimd_cache_max_secs]`; plural auth methods intersected, `jwks` or guarded/cached `jwks_uri` exactly one, grant/response types intersected; transient fetch `503`, terminal `invalid_client`; `client_id` mismatch purges refresh/grant state | `cimd.rs::resolve_client`, `cimd.rs::validate_document`, `cimd.rs::fetch_document`, `client_auth/assertion.rs::resolve_jwks`, `protocol/purge.rs::purge_client_grants`, `protocol/ssrf.rs` | `cimd/tests*.rs`, `e2e_cimd`, `ssrf`, `client_auth` | — |
 | X-13 | Protected Resource Metadata | RFC 9728 | absent | the AS advertises `protected_resources` only under `protected_resources_enabled=false`; it does not serve `/.well-known/oauth-protected-resource`, which the resource server owns | `metadata.rs`, [RS-CONTRACT.md](RS-CONTRACT.md) | `metadata` | — |
 | X-14 | OpenID Connect core and discovery | — | absent | the `openid` scope is rejected at config load; no `id_token` path exists | `config/scope.rs`, [OAUTH.md](OAUTH.md) | `config/tests.rs` | — |
 | X-15 | Rich Authorization Requests, and COAT incremental authorization | RFC 9396 | absent | — | no `authorization_details` in `src/` | — | see `W-01` |
@@ -210,7 +210,7 @@ this contract by hand:
 | --- | --- |
 | `ID` | `C-`, `X-`, `M-`, `W-` followed by two digits, unique, never reused |
 | `Feature` / `Extension` / `Requirement` | free text, one line, no inline code with pipes |
-| `Spec` | short citation: `-16 §4.1`, `RFC 8707`, `CIMD -02`, `RFC 7523 §3 as updated by RFC 10070 §4` |
+| `Spec` | short citation: `-16 §4.1`, `RFC 8707`, `CIMD -03`, `RFC 7523 §3 as updated by RFC 10070 §4` |
 | `Status` | exactly one of `enforced`, `gated`, `deviation`, `absent`, `partial` |
 | `Gate (key=default)` | `no switch`, or the config key with its default and the off-behavior |
 | `Evidence` | comma-separated `path::symbol`; **no line numbers** |

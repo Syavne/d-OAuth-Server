@@ -158,6 +158,7 @@ pub async fn poll_device(
     state.pool,
     state.keys,
     state.conn,
+    state.store,
     state.cimd.clone(),
     inputs.client_id.trim(),
   )

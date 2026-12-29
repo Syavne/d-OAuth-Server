@@ -131,6 +131,10 @@ pub struct Config {
   pub cimd_fetch_timeout: std::time::Duration,
   /// CIMD document byte cap (default 5120, allowed 1-5120).
   pub cimd_max_bytes: usize,
+  /// Minimum effective CIMD cache lifetime (default 60 s).
+  pub cimd_cache_min: std::time::Duration,
+  /// Maximum effective CIMD cache lifetime (default 900 s).
+  pub cimd_cache_max: std::time::Duration,
 }
 
 impl fmt::Debug for Config {
@@ -183,6 +187,8 @@ impl fmt::Debug for Config {
       )
       .field("cimd_fetch_timeout", &self.cimd_fetch_timeout)
       .field("cimd_max_bytes", &self.cimd_max_bytes)
+      .field("cimd_cache_min", &self.cimd_cache_min)
+      .field("cimd_cache_max", &self.cimd_cache_max)
       .finish_non_exhaustive()
   }
 }
@@ -434,6 +440,16 @@ pub enum ConfigError {
   /// The CIMD document byte cap was zero or above 5120 bytes.
   #[error("cimd_max_bytes must be between 1 and 5120 bytes")]
   InvalidCimdMaxBytes,
+  /// The CIMD cache bounds violated `1 <= min <= max <= 86400`.
+  #[error(
+    "cimd_cache_min_secs ({min}) and cimd_cache_max_secs ({max}) must satisfy 1 <= min <= max <= 86400"
+  )]
+  InvalidCimdCacheBounds {
+    /// Configured minimum lifetime in seconds.
+    min: u64,
+    /// Configured maximum lifetime in seconds.
+    max: u64,
+  },
   /// RFC 9728 `protected_resources` was enabled without a valid, non-empty,
   /// duplicate-free list of absolute `https` identifiers (and RFC 8707
   /// indicators enabled).

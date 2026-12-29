@@ -88,6 +88,8 @@ which names the offending key.
 | `jwt_access_token_signing_alg` | `ES256` | `ES256` or `EdDSA` only. Both take exactly-32-byte raw key material; RSA is not supported. |
 | `cimd_fetch_timeout_secs` | `5` | CIMD document fetch timeout, 1-10 seconds. |
 | `cimd_max_bytes` | `5120` | CIMD document size cap, 1-5120 bytes. |
+| `cimd_cache_min_secs` | `60` | Minimum effective CIMD document cache lifetime; must satisfy `1 <= min <= max <= 86400`. |
+| `cimd_cache_max_secs` | `900` | Maximum effective CIMD document cache lifetime (also the default TTL when the origin sends no freshness header); must satisfy `1 <= min <= max <= 86400`. |
 
 ## TLS keys
 
@@ -358,8 +360,9 @@ validating example document, is in
   `JwtSigningKey`'s `Debug` impl emit the key id and algorithm only.
 - `cimd_fetch_timeout_secs` must be between 1 and 10 seconds
   (`InvalidCimdFetchTimeout`) and `cimd_max_bytes` between 1 and 5120
-  (`InvalidCimdMaxBytes`). A malformed value fails the load rather than
-  silently meaning "no limit".
+  (`InvalidCimdMaxBytes`). `cimd_cache_min_secs` and `cimd_cache_max_secs`
+  must satisfy `1 <= min <= max <= 86400` (`InvalidCimdCacheBounds`). A
+  malformed value fails the load rather than silently meaning "no limit".
 - `protected_resources_enabled` is validated at load
   (`InvalidProtectedResources`): it requires `resource_indicators_enabled=true`
   and a non-empty, duplicate-free `protected_resource_ids` list of absolute

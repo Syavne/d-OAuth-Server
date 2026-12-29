@@ -116,14 +116,14 @@ pub async fn push_authorization_request(
       max_bytes: settings.max_bytes,
       timeout: settings.timeout,
       allow_localhost: ctx.allow_localhost_redirect,
+      cache_min_secs: settings.cache_min_secs,
+      cache_max_secs: settings.cache_max_secs,
       fetcher: settings.fetcher.clone(),
     }),
   };
   let authenticated = authenticate_client(&mut auth_stores, &auth_ctx, auth).await?;
   let aud = validate_request_rules(
-    stores.pool,
-    stores.keys,
-    stores.conn,
+    stores,
     &authenticated.client.client_id,
     params,
     resources,
@@ -157,14 +157,16 @@ pub async fn push_authorization_request(
 /// Enforce the pushed-request rules (RFC 9126 §2), returning the validated
 /// resource audience set (RFC 8707) for the PAR record.
 async fn validate_request_rules(
-  pool: &PgPool,
-  keys: &crate::keys::KeyRing,
-  conn: &mut RedisConn,
+  stores: &mut ParStores<'_>,
   client_id: &str,
   params: &HashMap<String, String>,
   resources: &[String],
   ctx: &ParContext<'_>,
 ) -> Result<Vec<String>, AppError> {
+  let pool = stores.pool;
+  let keys = stores.keys;
+  let conn = &mut *stores.conn;
+  let store = stores.store;
   match params.get("client_id") {
     Some(presented) if presented == client_id => {}
     _ => {
@@ -213,10 +215,12 @@ async fn validate_request_rules(
           let limits = cimd::CimdLimits {
             max_bytes: settings.max_bytes,
             timeout: settings.timeout,
+            cache_min_secs: settings.cache_min_secs,
+            cache_max_secs: settings.cache_max_secs,
           };
           cimd::resolve_with_catalog(
             conn,
-            settings.token_prefix,
+            store,
             pool,
             client_id,
             ctx.allow_localhost_redirect,
@@ -312,6 +316,8 @@ pub async fn par_handler(
       token_prefix: &state.config.redis.token_key_prefix,
       max_bytes: state.config.cimd_max_bytes,
       timeout: state.config.cimd_fetch_timeout,
+      cache_min_secs: state.config.cimd_cache_min.as_secs(),
+      cache_max_secs: state.config.cimd_cache_max.as_secs(),
       fetcher: state.cimd_fetcher.clone(),
     }),
     resource_indicators_enabled: state.config.resource_indicators_enabled,

@@ -506,6 +506,8 @@ pub async fn handler(
         max_bytes: state.config.cimd_max_bytes,
         timeout: state.config.cimd_fetch_timeout,
         allow_localhost: state.config.allow_localhost_redirect,
+        cache_min_secs: state.config.cimd_cache_min.as_secs(),
+        cache_max_secs: state.config.cimd_cache_max.as_secs(),
         fetcher: state.cimd_fetcher.clone(),
       }),
     now_unix,

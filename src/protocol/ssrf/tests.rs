@@ -6,8 +6,8 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::{
-  check_fetch_host, fetch_guarded_bytes, fetch_guarded_bytes_with, fetch_pinned, is_blocked_ip,
-  validate_fetch_url,
+  CacheControl, check_fetch_host, fetch_guarded_bytes, fetch_guarded_bytes_with, fetch_pinned,
+  fetch_pinned_response, is_blocked_ip, parse_cache_control, validate_fetch_url,
 };
 
 /// This suite's error type (no `unwrap`/`expect` under the deny lints).
@@ -319,7 +319,7 @@ async fn ssrf_per_call_cap_and_timeout() -> TestResult {
   )
   .await
   {
-    Err(super::SsrfError::BadStatus) => {}
+    Err(super::SsrfError::BadStatus(302)) => {}
     Err(other) => return Err(TestError::Unexpected(format!("wrong error: {other}"))),
     Ok(_) => {
       return Err(TestError::Unexpected(
@@ -418,6 +418,88 @@ fn ssrf_remaining_budget_expired_is_none() -> TestResult {
       "a future deadline must leave budget".to_owned(),
     )),
   }
+}
+
+/// Cache-Control directives are parsed with `s-maxage` precedence and explicit
+/// no-store/no-cache suppression.
+#[test]
+fn ssrf_parses_cache_control_directives() -> TestResult {
+  let mut headers = reqwest::header::HeaderMap::new();
+  let value = reqwest::header::HeaderValue::from_str("public, max-age=30, s-maxage=120")
+    .map_err(|error| TestError::Unexpected(error.to_string()))?;
+  headers.insert(reqwest::header::CACHE_CONTROL, value);
+  let cache = parse_cache_control(&headers);
+  if cache
+    != (CacheControl {
+      no_store: false,
+      no_cache: false,
+      max_age_secs: Some(120),
+    })
+  {
+    return Err(TestError::Unexpected(format!(
+      "s-maxage precedence failed: {cache:?}"
+    )));
+  }
+  let value = reqwest::header::HeaderValue::from_static("no-store, max-age=60");
+  headers.insert(reqwest::header::CACHE_CONTROL, value);
+  let cache = parse_cache_control(&headers);
+  if !cache.no_store {
+    return Err(TestError::Unexpected("no-store must be parsed".to_owned()));
+  }
+  headers.remove(reqwest::header::CACHE_CONTROL);
+  if parse_cache_control(&headers) != CacheControl::default() {
+    return Err(TestError::Unexpected(
+      "missing Cache-Control must be default".to_owned(),
+    ));
+  }
+  Ok(())
+}
+
+/// The JSON guarded fetch sends `Accept: application/json` and surfaces the
+/// response's cache directives.
+#[tokio::test]
+async fn ssrf_accept_json_and_cache_headers() -> TestResult {
+  use std::sync::Arc;
+
+  use tokio::sync::Mutex;
+
+  let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+    .await
+    .map_err(|error| TestError::Unexpected(error.to_string()))?;
+  let addr = listener
+    .local_addr()
+    .map_err(|error| TestError::Unexpected(error.to_string()))?;
+  let captured = Arc::new(Mutex::new(Vec::<u8>::new()));
+  let sink = Arc::clone(&captured);
+  tokio::spawn(async move {
+    let Ok((mut socket, _)) = listener.accept().await else {
+      return;
+    };
+    let mut scratch = [0_u8; 1024];
+    let read = socket.read(&mut scratch).await.unwrap_or(0);
+    sink.lock().await.extend_from_slice(&scratch[..read]);
+    let response = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\nCache-Control: public, max-age=120\r\n\r\n{}";
+    let _ = socket.write_all(response.as_bytes()).await;
+    let _ = socket.shutdown().await;
+  });
+  let url = reqwest::Url::parse(&format!("http://{addr}/doc.json"))
+    .map_err(|error| TestError::Unexpected(error.to_string()))?;
+  let response = fetch_pinned_response(&url, "127.0.0.1", &[], 5_120, Duration::from_secs(5), true)
+    .await
+    .map_err(|error| TestError::Unexpected(format!("fetch: {error}")))?;
+  if response.bytes != b"{}" || response.cache.max_age_secs != Some(120) {
+    return Err(TestError::Unexpected(format!(
+      "unexpected response: bytes={:?} cache={:?}",
+      response.bytes, response.cache
+    )));
+  }
+  let request = String::from_utf8_lossy(&captured.lock().await).to_ascii_lowercase();
+  if !request.contains("accept: application/json") {
+    return Err(TestError::Unexpected(format!(
+      "Accept header missing from request: {request}"
+    )));
+  }
+  Ok(())
 }
 
 /// A zero total budget fails closed before any policy or DNS work: even a

@@ -318,8 +318,7 @@ Reference: RFC 9126, RFC 9101.
 
 ## Client ID metadata documents (CIMD)
 
-Reference: `draft-ietf-oauth-client-id-metadata-document-02` §3 through §5,
-§8.6, §8.7.
+Reference: `draft-ietf-oauth-client-id-metadata-document-03` §3 through §6.
 
 CIMD is a registration-free client class: an `https://` URL used as the
 `client_id` is fetched and validated, and the result is used as client metadata
@@ -332,20 +331,24 @@ feature is off by default (`cimd_enabled`); with it off, an `https://`
 Fetch boundary:
 
 - One guarded fetch, the same fetcher used for `request_uri` and `jwks_uri`:
-  `https` only, redirects disabled (a 3xx fails closed), DNS pinned to the
-  validated addresses, proxy disabled, and special-use, private, and loopback
-  targets rejected before any connection.
+  `https` only, `Accept: application/json`, redirects disabled (a 3xx fails
+  closed), DNS pinned to the validated addresses, proxy disabled, and
+  special-use, private, and loopback targets rejected before any connection.
 - The body is capped by `cimd_max_bytes` (default `5120`, allowed `1`-`5120`)
   and the whole request by `cimd_fetch_timeout_secs` (default `5`, allowed
   `1`-`10`). A non-2xx status or a non-JSON body fails closed.
 - The Client Identifier URL must be an absolute `https` URL with a non-root
   path, no userinfo, no query, no fragment, and no single-dot or double-dot
   path segments. A malformed Client Identifier URL is rejected before any
-  fetch or cache lookup (`invalid_client_metadata`).
-- A fetch or document-validation failure is a client error
-  (`invalid_client_metadata`, or `invalid_redirect_uri` for the redirect set),
-  never a fail-open success. A Redis or Postgres outage on the same path is a
-  fail-closed `503`.
+  fetch or cache lookup (`invalid_client`).
+- A transient fetch failure (network/TLS/timeout, DNS, 5xx/408/429) is a
+  retryable `503 temporarily_unavailable`; a terminal fetch or validation
+  failure (policy block, redirect, other non-2xx, oversize, malformed JSON,
+  `client_id` mismatch, unsupported auth/grant/response type, bad redirect set
+  or `jwks_uri`, unknown scope) is `invalid_client` and never redirects from
+  `/authorize`. A Redis or Postgres outage is a fail-closed `503`.
+- A terminal `client_id` mismatch purges the URL's outstanding grant families
+  and standalone refresh tokens fail-closed before returning the error.
 
 Threat notes:
 
@@ -357,21 +360,29 @@ Threat notes:
   URLs whose origin you control; the consent page shows the client, the
   redirect URI, and its hostname (visually distinct), and warns explicitly when
   the redirect target is a loopback address, before approval.
-- **Cache poisoning window.** A validated document is cached for 15 minutes as
-  `cimd:<sha256(url)>` under the `{state}` keyspace. Only the raw document is
-  cached, and it is revalidated on every read, so a disabled scope or removed
-  catalog entry takes effect on the next request. A malformed cache entry is
-  deleted and treated as a miss. A document changed at its origin can still be
-  served from cache for up to the TTL, because a cache hit performs no fetch.
-  Redis write access is therefore equivalent to control of client metadata for
-  that window; treat Redis as trusted infrastructure exactly as for every other
-  security record.
-- **Inline-only `jwks`.** A CIMD `private_key_jwt` client must carry its key set
-  inline, and any `jwks_uri` member is rejected even alongside an inline
-  `jwks`. Client authentication therefore never triggers a second network
-  fetch on the token or assertion path, which removes a second SSRF surface and
-  a key-substitution race between the fetched document and a separately fetched
-  key set.
+- **Cache poisoning window.** A validated document is cached as
+  `cimd:<sha256(url)>` under the `{state}` keyspace; the key depends only on
+  the byte-for-byte Client Identifier URL, never a header, cookie, or user
+  component. The TTL honors `Cache-Control` clamped to
+  `[cimd_cache_min_secs, cimd_cache_max_secs]` (default 60–900 s), with
+  `no-store`/`private`/`no-cache`/`max-age=0` suppressing caching. Only the
+  raw document is cached and it is revalidated on every read, so a disabled
+  scope or removed catalog entry takes effect on the next request. A malformed
+  cache entry is deleted and treated as a miss. A document changed at its
+  origin can still be served from cache for up to the TTL. A positive entry is
+  checked before the negative cache and invalid marker, so a transient failure
+  never discards or masks valid metadata. Redis write access is therefore
+  equivalent to control of client metadata for that window; treat Redis as
+  trusted infrastructure as for every other security record.
+- **`jwks` or `jwks_uri`.** A CIMD `private_key_jwt` client must carry exactly
+  one key source: an inline `jwks` or a `jwks_uri` fetched only through the
+  same SSRF guard (https only, no redirects, pinned addresses, size/time caps,
+  `Accept: application/json`). The remote key set is cached for five minutes
+  under `{state}jwks:<sha256(uri)>` so the auth path never adds an unbounded
+  fetch per request; a fetch or parse failure fails closed as
+  `invalid_client`. Informative URIs (`client_uri`, `logo_uri`, `policy_uri`,
+  `tos_uri`) are neither fetched nor displayed, and no same-origin rule is
+  imposed on them.
 - **No shared secret or mTLS.** Only `none` and `private_key_jwt` are accepted.
   A remote document cannot hold a shared secret or attest a client certificate,
   and CIMD §4.1 defines these clients as unable to do so. `private_key_jwt` is

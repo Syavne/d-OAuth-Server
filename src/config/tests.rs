@@ -749,6 +749,8 @@ fn config_jwt_flags_default_off() -> Result<(), Box<dyn Error>> {
   );
   assert_eq!(cfg.cimd_fetch_timeout, Duration::from_secs(5));
   assert_eq!(cfg.cimd_max_bytes, 5_120);
+  assert_eq!(cfg.cimd_cache_min, Duration::from_secs(60));
+  assert_eq!(cfg.cimd_cache_max, Duration::from_secs(900));
   Ok(())
 }
 
@@ -1058,12 +1060,31 @@ fn config_validates_cimd_limits() -> Result<(), Box<dyn Error>> {
       "max bytes {bytes} must be rejected"
     );
   }
+  for (min, max) in [(0_u64, 900_u64), (60, 0), (901, 900), (1, 86_401)] {
+    let mut map = base();
+    map.insert("cimd_cache_min_secs".to_owned(), json!(min));
+    map.insert("cimd_cache_max_secs".to_owned(), json!(max));
+    assert!(
+      matches!(
+        try_load(&map),
+        Err(ConfigError::InvalidCimdCacheBounds {
+          min: m,
+          max: x,
+        }) if m == min && x == max
+      ),
+      "cache bounds {min}/{max} must be rejected"
+    );
+  }
   let mut ok = base();
   ok.insert("cimd_fetch_timeout_secs".to_owned(), json!(10));
   ok.insert("cimd_max_bytes".to_owned(), json!(1_024));
+  ok.insert("cimd_cache_min_secs".to_owned(), json!(30));
+  ok.insert("cimd_cache_max_secs".to_owned(), json!(1_800));
   let cfg = try_load(&ok)?;
   assert_eq!(cfg.cimd_fetch_timeout, Duration::from_secs(10));
   assert_eq!(cfg.cimd_max_bytes, 1_024);
+  assert_eq!(cfg.cimd_cache_min, Duration::from_secs(30));
+  assert_eq!(cfg.cimd_cache_max, Duration::from_secs(1_800));
   Ok(())
 }
 
