@@ -27,7 +27,7 @@ Every row has the same shape:
 X-12  Client ID Metadata Documents        spec: CIMD §6, §10.7
 status: gated       gate: cimd_enabled=false      off: URL client_id behaves as an unknown client
 evidence: src/protocol/cimd.rs::resolve_client, cimd::CimdSettings
-tests:  cimd, e2e_cimd                            open: TODO-06, TODO-07, TODO-08, TODO-09, TODO-10, TODO-11
+tests:  cimd, e2e_cimd                            open: TODO-06, TODO-07, TODO-08, TODO-10, TODO-11
 ```
 
 Row id prefixes:
@@ -72,7 +72,7 @@ update the checked date in the same commit as any pin change.
 | --- | --- | --- | --- | --- |
 | OAuth 2.1 | `draft-ietf-oauth-v2-1-16` | `-17`, 2026-10-31 | WG document, no last call; WG milestone "submit to IESG" is Dec 2026 | Adoption of a new revision, or the first RFC release candidate |
 | JWT client auth | RFC 7523 | **RFC 10070**, Nov 2026, updates 7521/7522/7523/9126 | Published Standards Track | Already published; see TODO-01 and TODO-02 |
-| OAuth 2.0 for browser-based apps | RFC 10017 (applied informally) | RFC 10017; its requirements were folded into OAuth 2.1 `-17` §9 | Published | The `-17` §9 text is now in-spec, not advisory; see TODO-17 |
+| OAuth 2.0 for browser-based apps | RFC 10017 (applied informally) | RFC 10017; its requirements were folded into OAuth 2.1 `-17` §9 | Published | The `-17` §9 text is now in-spec, not advisory; enforced at config load |
 | CIMD | `draft-…client-id-metadata-document-02` | `-03`, 2026-11-02 | WG document | Adoption of `-03`; see TODO-06 … TODO-11, TODO-18 |
 | MCP authorization | `2026-07-28` | `2026-07-28` | Current | Any new MCP version; MCP pins OAuth 2.1 `-13`/`-14`, so this server is ahead of the platform it serves |
 | Protected Resource Metadata | RFC 9728 | `draft-mcguinness-oauth-rfc9728bis-02` | Individual draft | Adoption of the bis; see `W-08` |
@@ -109,14 +109,14 @@ from RFC 10070 and CIMD `-03`, not from `-17`.
 | C-21 | `iss` on every authorization response and error redirect | -17 §7.15.1 (the only mix-up defense -17 keeps), RFC 9207 | enforced | — | `code.rs`, `authorize.rs`; `metadata.rs` advertises `authorization_response_iss_parameter_supported` | `e2e_conformance` | — |
 | C-22 | Authorization server metadata at the root well-known path | RFC 8414 | enforced | — | `metadata.rs::metadata`, `routes.rs` mount | `metadata`, snapshot `metadata_document.snap` | — |
 | C-23 | Metadata advertises only what the deployment accepts | RFC 8414 §3 | deviation | `grant_types_supported` always lists the token-exchange URN while `allow_token_exchange=false` | `metadata.rs::GRANT_TYPES_SUPPORTED` | `metadata` | TODO-12 |
-| C-24 | Path-inserted metadata URL for an issuer with a path | RFC 8414 §3, MCP discovery | deviation | issuer validated as absolute `https`, no trailing slash, path allowed; only the root route is served | `config/build.rs::validate_issuer`, `routes.rs` | `config` | TODO-05 |
+| C-24 | Path-inserted metadata URL for an issuer with a path | RFC 8414 §3, MCP discovery | enforced | issuer must be a bare `https` origin; a path is rejected at load (`IssuerHasPath`) | `config/build.rs::parse_issuer`, `routes.rs` | `config` | — |
 | C-25 | OAuth error model, including `invalid_target` | -16 §3.2.4, §4.1.2.1, §5.3.2, RFC 8707 | enforced | — | `error.rs::OAuthErrorCode`, `status_for` | `error`, `params/tests.rs` | — |
 | C-26 | `WWW-Authenticate: Bearer` challenge on a missing or bad token | -17 §5.3.1 (auth-param values are now optional) | enforced | — | `error.rs` status map: Basic → 401 with `WWW-Authenticate: Basic`, Bearer → 401 with `Bearer` | `e2e_abuse`, `dcr` | — |
 | C-27 | Transport security: `https` issuer, TLS listener, `sslmode=verify-full` | -16 §1.5, §7.14 | enforced | `database.require_verify_full=true` by default | `config/build.rs`, `tls.rs`, `mtls/verifier.rs` | `e2e_transport` | — |
-| C-28 | Browser-based application profile | -17 §9, RFC 10017 §5-§6 | partial | CORS is opt-in: `cors_allowed_origins=[]` installs no CORS layer at all | `middleware/security_headers.rs::cors_layer`; no token ever appears in an authorization response; refresh tokens rotate; but `config/types.rs::TtlConfig::refresh` defaults to 30 days and a refresh record carries no session reference, while `TtlConfig::session` defaults to 12 hours | `e2e_transport`, `e2e_abuse` | TODO-17 |
+| C-28 | Browser-based application profile | -17 §9, RFC 10017 §5-§6 | enforced | CORS is opt-in: `cors_allowed_origins=[]` installs no CORS layer at all; when origins are configured, load requires `ttl.refresh_secs <= ttl.session_secs` (`RefreshExceedsSession`) | `middleware/security_headers.rs::cors_layer`, `config/build.rs::Config::build`; no token ever appears in an authorization response; refresh tokens rotate | `e2e_transport`, `e2e_abuse`, `config` | — |
 | C-29 | Native-application rules: claimed `https`, loopback, private-use scheme | -16 §8.4 | enforced | — | `redirect_repo.rs::is_valid_redirect_scheme`, `is_loopback_host` | `redirect_repo/tests.rs` | — |
 | C-30 | Value sizes and request-size rejection | -17 §1.7.1 | partial | — | caps exist for form pairs (`params.rs::MAX_FORM_PAIRS`), `resource` values (`MAX_RESOURCE_VALUES`), and scope count/length (`scope.rs::MAX_*`); no length cap is asserted for `state` or `code` | `params/tests.rs` | — |
-| C-31 | Consent content: client name, who registered it, and the scopes | -17 §7.9 | partial | — | `ui/consent.rs::ConsentView` renders client name and scopes; it does not render the redirect URI or its hostname | `consent` | TODO-04 |
+| C-31 | Consent content: client name, who registered it, and the scopes | -17 §7.9 | enforced | — | `ui/consent.rs::ConsentView` and `ConsentTemplate` render the client name, scopes, redirect URI, and distinct hostname, plus a loopback warning | `consent` | — |
 | C-32 | `307` preservation on consent POST | -16 §7.5.4 | enforced | — | `ui/consent.rs` | `consent` | — |
 | C-33 | Unregistered clients | -16 §2.5 | enforced | CIMD `cimd_enabled=false`, open registration `allow_open_registration=false` | `client_auth.rs`, `dcr.rs::authorize_caller` | `e2e_dcr`, `e2e_cimd` | — |
 | C-34 | Authorization codes are single-use, consumed atomically, and short-lived | -16 §4.1.2, §7.5.3 | enforced | `ttl.code_secs` defaults to 60 | `store/codes.rs::issue`, `consume`, `consume_bound` | `code/tests.rs`, `e2e_abuse` | — |
@@ -131,13 +131,13 @@ from RFC 10070 and CIMD `-03`, not from `-17`.
 | X-03 | DPoP sender-constrained tokens | RFC 9449 | enforced | per-client `dpop_bound_access_tokens`; no global switch; `jti` replay marker with `SET NX`, `iat` window enforced | `jose/dpop.rs::verify_dpop` (constant-time `ath` compare, `jkt` thumbprint), `store/dcr.rs::claim_dpop_jti`, `token/types.rs::resolve_cnf` propagating `cnf.jkt` | `jose/dpop/tests.rs`, `e2e_flow`, `dpop_proof` | TODO-15 |
 | X-04 | Mutual-TLS client auth and certificate binding | RFC 8705 | enforced | per-client enrollment (`tls_client_auth_subject_dn`, `cert_thumbprint`) | `protocol/mtls.rs`, `mtls/select.rs`, `mtls/verifier.rs`; `cnf` carries `x5t#S256`, and a `jkt` binding reports `DPoP` in introspection | `tests/mtls.rs`, `e2e_mtls_grant`, `mtls_cert` | — |
 | X-05 | Token exchange | RFC 8693 | gated | `allow_token_exchange=false`, `token_exchange_allowlist=[]` | `token/grants/token_exchange.rs` | `e2e_token_exchange` | TODO-12 |
-| X-06 | Resource Indicators and audience binding | RFC 8707 | gated | `resource_indicators_enabled=false` → any `resource` is `invalid_target`, never silently dropped | `params.rs::validate_resources`, `db/resource_repo.rs` (exact match only, no wildcard or normalization), `cli/resource.rs`; the resolved audience is pinned into codes, PAR entries, and device records, refresh may narrow it but never widen it, and token exchange rejects the parameter outright | `params/tests.rs`, `e2e_stale_catalog`, `proptest_inputs` | TODO-03 |
+| X-06 | Resource Indicators and audience binding | RFC 8707 | gated | `resource_indicators_enabled=false` → any `resource` is `invalid_target`, never silently dropped | `params.rs::validate_resources`, `db/resource_repo.rs` (exact match only, no wildcard or normalization), `cli/resource.rs`; the resolved audience is pinned into codes, PAR entries, and device records, refresh may narrow it but never widen it, and token exchange rejects the parameter outright | `params/tests.rs`, `e2e_stale_catalog`, `proptest_inputs` | — |
 | X-07 | Token introspection | RFC 7662 | enforced | no switch; ownership-only, `none` auth rejected, live re-check of `users.disabled` and the catalog with no cache | `introspect.rs::introspect` | `introspect/tests.rs`, `e2e_abuse` | TODO-14 |
 | X-08 | Token revocation | RFC 7009 | enforced | no switch; unknown or foreign token is a 200 no-op | `revoke.rs::revoke_tokens` | `revoke/tests/*` | — |
 | X-09 | Device authorization grant, RFC 10027 `user_code` entropy | RFC 8628, RFC 10027 | enforced | per-client grant registration | `device.rs::mint_unique_user_code` (Crockford alphabet, collision retry), `store/device.rs`; `verification_uri_complete`, `slow_down`, one-time codes, short TTLs from `ttl.device_secs`, and polling rate limits | `device/tests.rs`, `e2e_device` | — |
 | X-10 | JWT access tokens (`at+jwt`) | RFC 9068 | gated | `jwt_access_tokens_enabled=false` **and** per-client `access_token_format`; `ES256` or `EdDSA` only | `jose/jwt_access.rs`, `token/dispatch.rs::resolve_token_format`, `jwks.rs` | `jwt_access`, `jwks` | — |
 | X-11 | Dynamic client registration and management | RFC 7591, RFC 7592 | gated | anonymous registration requires `allow_open_registration=true`; default requires a single-use initial access token; `dcr_redirect_policy=catalog` | `dcr.rs::authorize_caller`, `resolve_redirects`, `dcr/manage.rs` | `dcr/tests.rs`, `e2e_dcr`, `dcr_json` | — |
-| X-12 | Client ID Metadata Documents | CIMD `-02` | gated | `cimd_enabled=false`; one guarded `https` fetch, no redirects, byte and time caps, inline `jwks` only | `cimd.rs::resolve_client`, `protocol/ssrf.rs` | `cimd/tests*.rs`, `e2e_cimd`, `ssrf` | TODO-06, TODO-07, TODO-08, TODO-09, TODO-10, TODO-11, TODO-18 |
+| X-12 | Client ID Metadata Documents | CIMD `-02` | gated | `cimd_enabled=false`; one guarded `https` fetch, no redirects, byte and time caps, inline `jwks` only | `cimd.rs::resolve_client`, `cimd.rs::validate_client_id_url`, `protocol/ssrf.rs` | `cimd/tests*.rs`, `e2e_cimd`, `ssrf` | TODO-06, TODO-07, TODO-08, TODO-10, TODO-11, TODO-18 |
 | X-13 | Protected Resource Metadata | RFC 9728 | absent | the AS advertises `protected_resources` only under `protected_resources_enabled=false`; it does not serve `/.well-known/oauth-protected-resource`, which the resource server owns | `metadata.rs`, [RS-CONTRACT.md](RS-CONTRACT.md) | `metadata` | — |
 | X-14 | OpenID Connect core and discovery | — | absent | the `openid` scope is rejected at config load; no `id_token` path exists | `config/scope.rs`, [OAUTH.md](OAUTH.md) | `config/tests.rs` | — |
 | X-15 | Rich Authorization Requests, and COAT incremental authorization | RFC 9396 | absent | — | no `authorization_details` in `src/` | — | see `W-01` |
@@ -150,21 +150,21 @@ from RFC 10070 and CIMD `-03`, not from `-17`.
 
 MCP `2026-07-28` is a consumer of these specs, not a new axis of support, so its
 rows point at the rows that carry them. Everything here is conditional on the
-operator steps TODO-03 documents: an MCP operator who does not set
-`resource_indicators_enabled=true` and catalog the MCP server URI gets
-`invalid_target` and no useful error.
+operator steps in [OPERATIONS.md](OPERATIONS.md#mcp-client-registration): an MCP
+operator who does not set `resource_indicators_enabled=true` and catalog the
+MCP server URI gets `invalid_target` and no useful error.
 
 | ID | MCP requirement | Carried by | Status | Operator action |
 | --- | --- | --- | --- | --- |
 | M-01 | Client sends `resource` in the authorization request and the token request | X-06 | gated | `resource_indicators_enabled=true` |
 | M-02 | The AS accepts only a resource it has been configured for, exact match | X-06 | enforced | `resource-server create <exact URI>`, or `config sync` |
 | M-03 | Client registration via CIMD, or open registration where CIMD is absent | X-12, X-11 | gated | `cimd_enabled=true`, or an IAT for DCR |
-| M-04 | Display the redirect URI hostname during authorization; warn for loopback-only redirects | C-31 | deviation | none yet; TODO-04 |
-| M-05 | AS discovery tries the path-inserted metadata URL | C-24 | deviation | use an issuer with no path until TODO-05 lands |
+| M-04 | Display the redirect URI hostname during authorization; warn for loopback-only redirects | C-31 | enforced | none |
+| M-05 | AS discovery tries the path-inserted metadata URL | C-24 | enforced | none; issuers with a path are rejected at load |
 | M-06 | PKCE `S256`, mandatory | C-09 | enforced | none |
 | M-07 | Single-use codes, no wildcard or prefix redirect matching | C-01, C-10 | enforced | none |
 | M-08 | Refresh tokens rotated; public-client refresh tokens sender-constrained or one-time-use | C-18, X-03 | enforced | per-client `dpop_bound_access_tokens` to constrain instead of relying on rotation alone |
-| M-09 | Refresh-token lifetime bounded for browser-based clients | C-28 | partial | shorten `ttl.refresh` per deployment until TODO-17 decides |
+| M-09 | Refresh-token lifetime bounded for browser-based clients | C-28 | enforced | none; with `cors_allowed_origins` set, load enforces `ttl.refresh_secs <= ttl.session_secs` |
 | M-10 | MCP pins OAuth 2.1 `-13`/`-14`; this server targets `-16` | Baseline | ahead of platform | none; re-verify the pin on every MCP version change |
 
 ## Watch register

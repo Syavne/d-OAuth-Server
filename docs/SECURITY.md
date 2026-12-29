@@ -338,6 +338,10 @@ Fetch boundary:
 - The body is capped by `cimd_max_bytes` (default `5120`, allowed `1`-`5120`)
   and the whole request by `cimd_fetch_timeout_secs` (default `5`, allowed
   `1`-`10`). A non-2xx status or a non-JSON body fails closed.
+- The Client Identifier URL must be an absolute `https` URL with a non-root
+  path, no userinfo, no query, no fragment, and no single-dot or double-dot
+  path segments. A malformed Client Identifier URL is rejected before any
+  fetch or cache lookup (`invalid_client_metadata`).
 - A fetch or document-validation failure is a client error
   (`invalid_client_metadata`, or `invalid_redirect_uri` for the redirect set),
   never a fail-open success. A Redis or Postgres outage on the same path is a
@@ -350,8 +354,9 @@ Threat notes:
   another. The remaining trust is the origin itself: whoever controls the URL
   controls the redirect set, scope bound, grant allowlist, and DPoP flag,
   within the server's validation rules and the enabled scope catalog. Use only
-  URLs whose origin you control; the consent page shows the client and its
-  redirect target before approval.
+  URLs whose origin you control; the consent page shows the client, the
+  redirect URI, and its hostname (visually distinct), and warns explicitly when
+  the redirect target is a loopback address, before approval.
 - **Cache poisoning window.** A validated document is cached for 15 minutes as
   `cimd:<sha256(url)>` under the `{state}` keyspace. Only the raw document is
   cached, and it is revalidated on every read, so a disabled scope or removed
@@ -537,8 +542,9 @@ configure one as fail-open is a load-time error.
   user agent. It is an explicit operator opt-in, never a default, and it does
   not change the literal-IP behavior. OAuth clients such as MCP servers that
   use `http://localhost:{port}/…` redirects rely on this flag; the consent
-  page shows the client and its redirect target, so a user can see where the
-  authorization code will be delivered before approving.
+  page shows the client, the redirect URI, and its hostname (visually
+  distinct), warns explicitly for loopback redirects, and lets a user see
+  where the authorization code will be delivered before approving.
 - PKCE is `S256` only. A verifier cannot be omitted to downgrade.
 - Scope is intersected: `requested ∩ client-registered ∩ user-entitled ∩
   enabled`. Refresh re-checks the current `enabled` catalog, the client's
@@ -641,7 +647,10 @@ configure one as fail-open is a load-time error.
   costs only re-authentication. OAuth tokens, codes, and grants are
   untouched: ending the sessions forces re-authentication, while live tokens
   keep working until they expire or the account is disabled.
-- CORS is empty by default and never a wildcard.
+- CORS is empty by default and never a wildcard. When `cors_allowed_origins`
+  is non-empty, configuration load requires `ttl.refresh_secs <=
+  ttl.session_secs` (`RefreshExceedsSession`), bounding refresh tokens for
+  browser-based clients to the server-side session lifetime.
 - DCR is protected by a one-time initial-access token; open registration is off
   by default.
 - Secrets are read from stdin, a file, or the environment, never argv, and are

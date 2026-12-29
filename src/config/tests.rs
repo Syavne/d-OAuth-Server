@@ -134,6 +134,67 @@ fn config_rejects_issuer_with_trailing_slash() {
 }
 
 #[test]
+fn config_rejects_issuer_with_path() {
+  let mut map = base();
+  map.insert(
+    "issuer".to_owned(),
+    Value::String("https://auth.example.com/tenant".to_owned()),
+  );
+  assert!(matches!(
+    try_load(&map),
+    Err(ConfigError::IssuerHasPath { .. })
+  ));
+}
+
+#[test]
+fn config_rejects_issuer_with_query_or_fragment() {
+  for issuer in [
+    "https://auth.example.com?tenant=1",
+    "https://auth.example.com#frag",
+  ] {
+    let mut map = base();
+    map.insert("issuer".to_owned(), Value::String(issuer.to_owned()));
+    assert!(
+      matches!(try_load(&map), Err(ConfigError::IssuerHasPath { .. })),
+      "issuer {issuer} must be rejected"
+    );
+  }
+}
+
+#[test]
+fn config_rejects_refresh_longer_than_session_with_cors() {
+  let mut map = base();
+  map.insert(
+    "cors_allowed_origins".to_owned(),
+    json!(["https://app.example.com"]),
+  );
+  assert!(matches!(
+    try_load(&map),
+    Err(ConfigError::RefreshExceedsSession {
+      refresh_secs: 2_592_000,
+      session_secs: 43_200,
+    })
+  ));
+}
+
+#[test]
+fn config_accepts_refresh_within_session_with_cors() -> Result<(), Box<dyn Error>> {
+  let mut map = base();
+  map.insert(
+    "cors_allowed_origins".to_owned(),
+    json!(["https://app.example.com"]),
+  );
+  map.insert(
+    "ttl".to_owned(),
+    json!({ "session_secs": 43_200, "refresh_secs": 3_600 }),
+  );
+  let cfg = try_load(&map)?;
+  assert_eq!(cfg.ttl.refresh, Duration::from_secs(3_600));
+  assert_eq!(cfg.ttl.session, Duration::from_secs(43_200));
+  Ok(())
+}
+
+#[test]
 fn config_rejects_missing_token_pepper() {
   let result = try_load(&without("token_pepper"));
   assert!(matches!(

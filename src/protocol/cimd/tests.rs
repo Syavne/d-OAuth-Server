@@ -15,7 +15,8 @@ use serde_json::{Value, json};
 use super::{
   CimdAuthMethod, CimdDocument, CimdError, CimdFetcher, CimdLimits, CimdValidation, ValidatedCimd,
   acquire_lock, boxed, cache_key, fetch_document, get_cached, invalid_cache_key, lock_key,
-  negative_cache_key, put_cached, release_lock, resolve, ssrf_fetcher, validate_document,
+  negative_cache_key, put_cached, release_lock, resolve, ssrf_fetcher, validate_client_id_url,
+  validate_document,
 };
 use crate::state::RedisConn;
 
@@ -293,6 +294,40 @@ fn cimd_accepts_loopback_redirect() -> TestResult {
 }
 
 /// The document must echo the fetched URL exactly.
+#[test]
+fn cimd_rejects_invalid_client_id_url_shape() -> TestResult {
+  for bad in [
+    "https://example.com/",
+    "https://example.com",
+    "https://example.com/a/../b",
+    "https://example.com/a/./b",
+    "https://example.com/cb#frag",
+    "https://example.com/cb?x=1",
+    "https://user@example.com/cb",
+    "http://example.com/cb",
+  ] {
+    match validate_client_id_url(bad) {
+      Err(CimdError::InvalidClientIdUrl) => {}
+      other => {
+        return Err(TestError::Unexpected(format!(
+          "{bad} must be rejected, got {other:?}"
+        )));
+      }
+    }
+  }
+  for good in [
+    "https://example.com/client.json",
+    "https://example.com/server/mcp-metadata.json",
+  ] {
+    if let Err(error) = validate_client_id_url(good) {
+      return Err(TestError::Unexpected(format!(
+        "{good} must be accepted, got {error}"
+      )));
+    }
+  }
+  Ok(())
+}
+
 #[test]
 fn cimd_rejects_client_id_mismatch() -> TestResult {
   let enabled = scopes();

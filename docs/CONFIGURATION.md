@@ -65,7 +65,7 @@ which names the offending key.
 
 | Key | Default | Rule |
 | --- | --- | --- |
-| `issuer` | required | Absolute `https` URL with no trailing slash and no whitespace in the authority. |
+| `issuer` | required | Absolute `https` origin with no trailing slash, no path, no query, no fragment, and no whitespace in the authority. A path issuer is rejected with `IssuerHasPath` because only the root metadata route is served. |
 | `bind_addr` | `0.0.0.0:8080` | A socket address. The TLS public listener. |
 | `health_addr` | `0.0.0.0:8081` | A socket address. `serve` refuses a loopback address; `config check` does not. The plaintext health listener. |
 | `environment` | `production` | `production` or `development`. Development relaxes the database TLS requirement. |
@@ -260,7 +260,10 @@ The security endpoints are `authorize`, `token`, `introspect`, `revoke`, `par`,
 | `argon2.parallelism` | `1` |
 
 Every TTL must be non-zero, and the access-token TTL must not exceed the
-refresh-token TTL. The authorization-code lifetime is additionally capped at
+refresh-token TTL. When `cors_allowed_origins` is non-empty (browser-based
+clients), `ttl.refresh_secs` must not exceed `ttl.session_secs`, so a refresh
+token cannot outlive the server-side session (rejected at load with
+`RefreshExceedsSession`). The authorization-code lifetime is additionally capped at
 60 s (`CODE_TTL_CAP` in `src/protocol/code.rs`), so a `ttl.code_secs` value
 above 60 is effectively clamped. Argon2 memory must be at least 8192 KiB, with a non-zero
 iteration count and parallelism.

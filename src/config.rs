@@ -65,7 +65,7 @@ pub struct TlsConfig {
 
 /// Fully validated runtime configuration.
 pub struct Config {
-  /// Public issuer URL (absolute `https`, no trailing slash).
+  /// Public issuer URL (absolute `https`, bare origin, no path).
   pub issuer: String,
   /// Public TLS listener address (default `0.0.0.0:8080`).
   pub bind_addr: SocketAddr,
@@ -310,6 +310,12 @@ pub enum ConfigError {
     /// The rejected value.
     issuer: String,
   },
+  /// `issuer` carried a path, query, or fragment; it must be a bare origin.
+  #[error("issuer must be an origin without a path, query, or fragment: {issuer}")]
+  IssuerHasPath {
+    /// The rejected value.
+    issuer: String,
+  },
   /// `bind_addr` was not a valid socket address.
   #[error("invalid bind address: {value}")]
   InvalidBindAddr {
@@ -455,6 +461,17 @@ pub enum ConfigError {
   /// The access-token lifetime exceeded the refresh-token lifetime.
   #[error("invalid token TTL: access lifetime must not exceed the refresh lifetime")]
   InvalidTtlLadder,
+  /// Browser clients (CORS configured) had a refresh-token lifetime longer than
+  /// the server-side session lifetime.
+  #[error(
+    "ttl.refresh_secs ({refresh_secs}) must not exceed ttl.session_secs ({session_secs}) when cors_allowed_origins is configured"
+  )]
+  RefreshExceedsSession {
+    /// Configured `ttl.refresh_secs`.
+    refresh_secs: u64,
+    /// Configured `ttl.session_secs`.
+    session_secs: u64,
+  },
   /// A mounted secret file could not be read.
   #[error("failed to read secret file {path}: {source}")]
   SecretFile {

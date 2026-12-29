@@ -434,6 +434,11 @@ mod router_tests {
     rate_limit: serde_json::Value,
     cors_origins: Vec<&str>,
   ) -> serde_json::Value {
+    let ttl = if cors_origins.is_empty() {
+      serde_json::json!({})
+    } else {
+      serde_json::json!({"refresh_secs": 3_600, "session_secs": 43_200})
+    };
     serde_json::json!({
       "issuer": "https://auth.example.test",
       "environment": "development",
@@ -444,6 +449,7 @@ mod router_tests {
       "totp_encryption_key": "router-test-totp-key-0123456789abcdef",
       "pii_encryption_key": "router-test-pii-key-0123456789abcdef",
       "rate_limit": rate_limit,
+      "ttl": ttl,
       "cors_allowed_origins": cors_origins,
     })
   }

@@ -9,14 +9,15 @@
 
 use std::time::Duration;
 
+use askama::Template;
 use axum::http::StatusCode;
 use secrecy::SecretString;
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
 use super::{
-  ConsentDecision, ConsentDeps, ConsentOutcome, ConsentSubmission, consent_action,
-  load_consent_view, submit_consent,
+  ConsentDecision, ConsentDeps, ConsentOutcome, ConsentSubmission, ConsentView, consent_action,
+  consent_template, is_loopback_redirect_host, load_consent_view, redirect_host_of, submit_consent,
 };
 use crate::{
   config::{DurabilityMode, TtlConfig},
@@ -602,6 +603,75 @@ async fn consent_requires_authenticated_session() -> TestResult {
   Ok(())
 }
 
+#[test]
+fn consent_renders_redirect_hostname_warns_for_loopback_and_escapes_client_name() -> TestResult {
+  let view = ConsentView {
+    client_name: "<script>alert(1)</script>".to_owned(),
+    scopes: vec!["orders:read".to_owned()],
+    redirect_uri: "https://client.example.test/cb".to_owned(),
+    redirect_host: "client.example.test".to_owned(),
+    redirect_is_loopback: false,
+    request_id: "req-1".to_owned(),
+    csrf: "csrf-1".to_owned(),
+  };
+  let html = consent_template(&view)
+    .render()
+    .map_err(|error| format!("render failed: {error}"))?;
+  if !html.contains("client.example.test") || !html.contains("https://client.example.test/cb") {
+    return Err("the redirect hostname and URI must be rendered".into());
+  }
+  if html.contains("<script>") || !html.contains("&#60;script&#62;") {
+    return Err("the attacker-controlled client name must be HTML-escaped".into());
+  }
+  if html.contains("loopback-warning") {
+    return Err("an https redirect must not render the loopback warning".into());
+  }
+
+  let local = ConsentView {
+    client_name: "Local App".to_owned(),
+    scopes: Vec::new(),
+    redirect_uri: "http://127.0.0.1:8080/cb".to_owned(),
+    redirect_host: "127.0.0.1".to_owned(),
+    redirect_is_loopback: true,
+    request_id: "req-2".to_owned(),
+    csrf: "csrf-2".to_owned(),
+  };
+  let local_html = consent_template(&local)
+    .render()
+    .map_err(|error| format!("render failed: {error}"))?;
+  if !local_html.contains("loopback-warning") || !local_html.contains("127.0.0.1") {
+    return Err("a loopback redirect must render the warning and hostname".into());
+  }
+  Ok(())
+}
+
+#[test]
+fn redirect_host_extraction_and_loopback_detection() -> TestResult {
+  let cases = [
+    (
+      "https://client.example.test/cb",
+      "client.example.test",
+      false,
+    ),
+    ("http://127.0.0.1:8080/cb", "127.0.0.1", true),
+    ("http://localhost:3000/cb", "localhost", true),
+    ("http://[::1]:3000/cb", "[::1]", true),
+  ];
+  for (uri, expected_host, expected_loopback) in cases {
+    let host = redirect_host_of(uri);
+    if host != expected_host || is_loopback_redirect_host(&host) != expected_loopback {
+      return Err(
+        format!(
+          "{uri}: host={host} loopback={}",
+          is_loopback_redirect_host(&host)
+        )
+        .into(),
+      );
+    }
+  }
+  Ok(())
+}
+
 /// The consent screen renders the DECRYPTED client name: the stored row is
 /// encrypt-only (plaintext blanked), and a corrupt ciphertext fails closed
 /// as `PiiDecrypt` (503) with no plaintext in the error.
@@ -637,6 +707,12 @@ async fn consent_renders_client_name() -> TestResult {
       )
       .into(),
     );
+  }
+  if view.redirect_uri != "https://client.example.test/cb"
+    || view.redirect_host != "client.example.test"
+    || view.redirect_is_loopback
+  {
+    return Err("the consent view must carry the validated redirect URI and host".into());
   }
   let corrupt: &[u8] = b"corrupt-blob";
   sqlx::query("UPDATE oauth_clients SET client_name_enc = $1 WHERE client_id = 'consent-client'")

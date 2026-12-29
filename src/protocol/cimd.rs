@@ -262,6 +262,10 @@ pub struct CimdValidation<'a> {
 /// `invalid_redirect_uri` for a bad redirect set) via [`From<CimdError>`].
 #[derive(Debug, thiserror::Error)]
 pub enum CimdError {
+  /// The Client Identifier URL did not have the required shape (https,
+  /// non-root path, no userinfo/query/fragment/dot segments).
+  #[error("invalid client identifier URL")]
+  InvalidClientIdUrl,
   /// The guarded fetch failed (policy, DNS, status, timeout, or size cap).
   #[error("client metadata document fetch failed")]
   Fetch,
@@ -315,7 +319,8 @@ impl From<CimdError> for AppError {
       }
       CimdError::Backend(_) => Self::temporarily_unavailable(),
       CimdError::Lookup(inner) => inner,
-      CimdError::Fetch
+      CimdError::InvalidClientIdUrl
+      | CimdError::Fetch
       | CimdError::InvalidJson
       | CimdError::ClientIdMismatch
       | CimdError::UnsupportedAuthMethod
@@ -496,6 +501,7 @@ pub async fn resolve_client(
   if !client_id.starts_with("https://") {
     return Ok(None);
   }
+  validate_client_id_url(client_id)?;
   let limits = CimdLimits {
     max_bytes: settings.max_bytes,
     timeout: settings.timeout,
@@ -528,10 +534,65 @@ pub async fn fetch_document(
   client_id_url: &str,
   limits: CimdLimits,
 ) -> Result<CimdDocument, CimdError> {
+  validate_client_id_url(client_id_url)?;
   let bytes = ssrf::fetch_guarded_bytes_with(client_id_url, limits.max_bytes, limits.timeout)
     .await
     .map_err(|_| CimdError::Fetch)?;
   serde_json::from_slice(&bytes).map_err(|_| CimdError::InvalidJson)
+}
+
+/// Validate the Client Identifier URL shape (CIMD §3).
+///
+/// The URL must be absolute `https`, carry no userinfo, query, or fragment,
+/// contain a non-root path, and contain no single-dot or double-dot path
+/// segments. The raw string is checked for dot segments before parsing because
+/// the URL parser normalizes them away.
+///
+/// # Errors
+///
+/// Returns [`CimdError::InvalidClientIdUrl`] when any rule fails.
+pub(crate) fn validate_client_id_url(raw: &str) -> Result<(), CimdError> {
+  let Some(rest) = raw.strip_prefix("https://") else {
+    return Err(CimdError::InvalidClientIdUrl);
+  };
+  if rest.is_empty() || raw.contains('?') || raw.contains('#') {
+    return Err(CimdError::InvalidClientIdUrl);
+  }
+  let (authority, path) = match rest.find('/') {
+    Some(index) => (&rest[..index], &rest[index..]),
+    None => (rest, ""),
+  };
+  if authority.is_empty()
+    || authority.contains('@')
+    || authority.contains(char::is_whitespace)
+    || path.is_empty()
+    || path == "/"
+  {
+    return Err(CimdError::InvalidClientIdUrl);
+  }
+  for segment in path.split('/').skip(1) {
+    let normalized = segment.to_ascii_lowercase();
+    if normalized == "."
+      || normalized == ".."
+      || normalized == "%2e"
+      || normalized == "%2e%2e"
+      || normalized == ".%2e"
+      || normalized == "%2e."
+    {
+      return Err(CimdError::InvalidClientIdUrl);
+    }
+  }
+  let url = reqwest::Url::parse(raw).map_err(|_| CimdError::InvalidClientIdUrl)?;
+  if url.scheme() != "https"
+    || !url.username().is_empty()
+    || url.password().is_some()
+    || url.query().is_some()
+    || url.fragment().is_some()
+    || url.path() == "/"
+  {
+    return Err(CimdError::InvalidClientIdUrl);
+  }
+  Ok(())
 }
 
 /// Validate a document against the strict CIMD rules.

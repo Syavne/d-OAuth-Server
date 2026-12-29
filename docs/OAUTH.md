@@ -142,6 +142,10 @@ registered row keeps the existing unknown-client behavior.
 
 A document is accepted only when all of these hold:
 
+- The `client_id` URL has the CIMD §3 shape: absolute `https`, a non-root
+  path component, no userinfo, no query, no fragment, and no single-dot or
+  double-dot path segments. A malformed URL is rejected before any fetch or
+  cache lookup as `invalid_client_metadata`.
 - The fetch is one guarded request: `https` only, redirects disabled, DNS
   pinned to the addresses checked before the request, special-use, private,
   and loopback targets rejected, no proxy, and both a total timeout

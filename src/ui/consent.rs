@@ -15,6 +15,8 @@
 //! never auto-approves, and re-consents on every flow (no remembered grants),
 //! so no durable grant store is involved.
 
+use std::net::IpAddr;
+
 use askama::Template;
 use axum::{
   Extension, Form,
@@ -122,6 +124,12 @@ pub struct ConsentView {
   pub client_name: String,
   /// Effective (post-entitlement) scope tokens, in canonical order.
   pub scopes: Vec<String>,
+  /// Validated redirect URI from the pending request.
+  pub redirect_uri: String,
+  /// Host component of the redirect URI, rendered visually distinct.
+  pub redirect_host: String,
+  /// Whether the redirect target is a loopback address.
+  pub redirect_is_loopback: bool,
   /// Pending-auth id the form must post back.
   pub request_id: String,
   /// Session-bound form token.
@@ -180,12 +188,36 @@ pub async fn load_consent_view(
   let entitled = user_entitlement(deps, user.id).await?;
   let enabled = enabled_catalog(deps).await?;
   let effective = narrow_for_consent(&pending.scope, &client, &entitled, &enabled)?;
+  let redirect_host = redirect_host_of(&pending.redirect_uri);
   Ok(Some(ConsentView {
     client_name: client.client_name,
     scopes: wire_scopes(&effective),
+    redirect_uri: pending.redirect_uri.clone(),
+    redirect_is_loopback: is_loopback_redirect_host(&redirect_host),
+    redirect_host,
     request_id: request_id.to_owned(),
     csrf: form_token(&live.meta.csrf_secret, &consent_action(request_id)),
   }))
+}
+
+/// Extract the host from an already-validated redirect URI.
+fn redirect_host_of(uri: &str) -> String {
+  reqwest::Url::parse(uri)
+    .ok()
+    .and_then(|url| url.host_str().map(str::to_owned))
+    .unwrap_or_default()
+}
+
+/// Whether a redirect host is a loopback target (`localhost`, `127.0.0.0/8`,
+/// or `::1`).
+fn is_loopback_redirect_host(host: &str) -> bool {
+  let normalized = host.trim_matches(['[', ']']);
+  if normalized.eq_ignore_ascii_case("localhost") {
+    return true;
+  }
+  normalized
+    .parse::<IpAddr>()
+    .is_ok_and(|address| address.is_loopback())
 }
 
 /// Apply an approve/deny decision, enforcing session/request binding and CSRF.
@@ -424,6 +456,12 @@ fn push_percent_encoded(out: &mut String, text: &str) {
   {% if has_scopes %}<p>It is requesting these scopes:</p><ul>\
   {% for scope in scopes %}<li>{{ scope }}</li>{% endfor %}</ul>\
   {% else %}<p>No additional access is requested.</p>{% endif %}\
+  <p>After approval, the authorization code will be sent to \
+  <strong class=\"redirect-host\">{{ redirect_host }}</strong> \
+  (<span class=\"redirect-uri\">{{ redirect_uri }}</span>).</p>\
+  {% if redirect_is_loopback %}<p class=\"loopback-warning\" role=\"alert\">\
+  <strong>Warning:</strong> this redirect target is a local loopback address. \
+  Only continue if you started this request yourself.</p>{% endif %}\
   <form method=\"post\" action=\"/consent\">\
   <input type=\"hidden\" name=\"request_id\" value=\"{{ request_id }}\">\
   <input type=\"hidden\" name=\"csrf\" value=\"{{ csrf }}\">\
@@ -436,8 +474,25 @@ struct ConsentTemplate {
   client_name: String,
   scopes: Vec<String>,
   has_scopes: bool,
+  redirect_uri: String,
+  redirect_host: String,
+  redirect_is_loopback: bool,
   request_id: String,
   csrf: String,
+}
+
+/// Materialize the template from a loaded view.
+fn consent_template(view: &ConsentView) -> ConsentTemplate {
+  ConsentTemplate {
+    has_scopes: !view.scopes.is_empty(),
+    client_name: view.client_name.clone(),
+    scopes: view.scopes.clone(),
+    redirect_uri: view.redirect_uri.clone(),
+    redirect_host: view.redirect_host.clone(),
+    redirect_is_loopback: view.redirect_is_loopback,
+    request_id: view.request_id.clone(),
+    csrf: view.csrf.clone(),
+  }
 }
 
 /// `GET /consent`: render the screen for the bound request; anonymous or
@@ -465,13 +520,7 @@ pub async fn get_consent(
     cimd,
   };
   match load_consent_view(&mut deps, &session_id).await {
-    Ok(Some(view)) => render(ConsentTemplate {
-      has_scopes: !view.scopes.is_empty(),
-      client_name: view.client_name,
-      scopes: view.scopes,
-      request_id: view.request_id,
-      csrf: view.csrf,
-    }),
+    Ok(Some(view)) => render(consent_template(&view)),
     Ok(None) => Redirect::to(login::LOGIN_PATH).into_response(),
     Err(error) => {
       emit_pii_decrypt(&request_id, &error);

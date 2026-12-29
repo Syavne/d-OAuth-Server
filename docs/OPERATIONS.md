@@ -388,9 +388,24 @@ one server-wide setting they share is whether the host `localhost` counts as an
 RFC 8252 loopback redirect (`allow_localhost_redirect`).
 
 The full list of what an MCP deployment needs from this server is the `M-` block
-of [CONFORMANCE.md](CONFORMANCE.md#mcp-authorization-requirements), which also
-flags the server-side prerequisites that the steps below do not yet cover
-(TODO-03).
+of [CONFORMANCE.md](CONFORMANCE.md#mcp-authorization-requirements).
+
+Two server-wide prerequisites apply before any registration path, because every
+MCP client sends the RFC 8707 `resource` parameter on `/authorize` and `/token`
+regardless of whether the server advertises support:
+
+1. Set `resource_indicators_enabled=true`.
+2. Register every MCP server's canonical URI in the exact-match resource
+   catalog: `d-oauth-server resource-server create <uri>` (with optional
+   `--description <text>`), or add it to the `resource_servers` array of a
+   `config sync --file` document. Verify with `resource-server list`.
+
+The canonical MCP server URI may carry a path and a port (for example
+`https://mcp.example.com/mcp` or `https://mcp.example.com:8443`). Matching is
+exact with no wildcard, prefix, or normalization, so the catalog row must be
+the exact URI the client sends. With the flag off or the URI uncataloged, the
+`resource` parameter fails with `invalid_target`: as an error redirect from
+`/authorize` and as a direct error from `/token`.
 
 ### 1. CIMD (primary, no registration)
 

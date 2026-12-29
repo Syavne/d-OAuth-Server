@@ -47,6 +47,12 @@ impl Config {
     let failure_policy = FailurePolicy::from_raw(raw.failure_policy)?;
     validate_timeout_ladder(&database, &failure_policy)?;
     let ttl = TtlConfig::from_raw(raw.ttl)?;
+    if !raw.cors_allowed_origins.is_empty() && ttl.refresh > ttl.session {
+      return Err(ConfigError::RefreshExceedsSession {
+        refresh_secs: ttl.refresh.as_secs(),
+        session_secs: ttl.session.as_secs(),
+      });
+    }
     let argon2 = Argon2Params::from_raw(raw.argon2)?;
     let rate_limit = RateLimitConfig::from_raw(raw.rate_limit)?;
     let scope_registry = raw
@@ -125,6 +131,11 @@ fn parse_issuer(raw: Option<&str>) -> Result<String, ConfigError> {
   let authority = issuer.get("https://".len()..).unwrap_or_default();
   if authority.is_empty() || authority.contains(char::is_whitespace) {
     return Err(ConfigError::InsecureIssuer {
+      issuer: issuer.to_owned(),
+    });
+  }
+  if authority.contains(['/', '?', '#']) {
+    return Err(ConfigError::IssuerHasPath {
       issuer: issuer.to_owned(),
     });
   }

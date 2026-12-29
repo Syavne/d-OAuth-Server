@@ -49,6 +49,9 @@ While the version stays below `1.0.0`, a minor bump may carry a breaking change.
   [OPERATIONS.md](OPERATIONS.md#resource-server-onboarding-rfc-9728).
 - `allow_localhost_redirect` opts the RFC 8252 loopback exception in for the
   host `localhost`; `127.0.0.1` and `[::1]` stay loopback regardless.
+- The consent page now shows the validated redirect URI with its hostname
+  visually distinct and renders an explicit warning when the redirect target
+  is a loopback address.
 - Container release publishing on GHCR. A `v*` git tag builds and pushes the
   signed multi-arch image under semver tags (`X.Y.Z`, `X.Y`, `X`, `latest`; a
   pre-release gets only `X.Y.Z`) and creates a GitHub Release. The image path is
@@ -139,6 +142,12 @@ While the version stays below `1.0.0`, a minor bump may carry a breaking change.
   (floor = truncate(baseline) - 1.0); the security aggregate floor moves to
   90.0, and the `db`, `config`, `keys`, `error`, and `routes` floors rise.
 
+- The `issuer` must be a bare `https` origin: a path, query, or fragment is
+  rejected at load with `IssuerHasPath`. When `cors_allowed_origins` is
+  non-empty, `ttl.refresh_secs` must not exceed `ttl.session_secs`
+  (`RefreshExceedsSession`), bounding browser-client refresh tokens to the
+  server-side session. A CIMD `client_id` URL must have a non-root path and
+  no userinfo, query, fragment, or dot segments before any fetch.
 - Public clients are Bearer by default. DPoP is mandatory only when the client
   carries `dpop_bound_access_tokens: true`; a DPoP-bound public client still
   presents a fresh proof at every gate. Operators that require DPoP for public

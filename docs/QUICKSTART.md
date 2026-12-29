@@ -70,7 +70,8 @@ makes the sealed directory unreadable. Use the output of `openssl rand -base64
 
 Development relaxes the database TLS requirement. Production requires
 `sslmode=verify-full` (unless `database.require_verify_full` is set false) and an
-`issuer` on `https` (no trailing slash, non-empty authority, no whitespace).
+`issuer` on `https` (bare origin: no trailing slash, path, query, or fragment;
+non-empty authority; no whitespace).
 
 The ports above are the local-dev defaults (Postgres `5432`, Redis `6379`). The
 shared test services use `5433`/`6380` and are documented in
