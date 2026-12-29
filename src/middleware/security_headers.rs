@@ -32,6 +32,8 @@ use axum::http::{HeaderName, HeaderValue, Request, Response, header};
 use tower::{Layer, Service};
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
+use crate::config::effective_cors_origins;
+
 /// `Strict-Transport-Security` value (two years + subdomains, preload-ready).
 pub const HSTS_VALUE: &str = "max-age=63072000; includeSubDomains";
 /// `Referrer-Policy` value: never send a `Referer` header.
@@ -203,11 +205,7 @@ fn insert_headers(
 /// unparseable values therefore fails closed to "no CORS".
 #[must_use]
 pub fn cors_layer(allowed_origins: &[String]) -> Option<CorsLayer> {
-  let origins: Vec<HeaderValue> = allowed_origins
-    .iter()
-    .filter(|origin| origin.as_str() != "*")
-    .filter_map(|origin| HeaderValue::from_str(origin).ok())
-    .collect();
+  let origins = effective_cors_origins(allowed_origins);
   if origins.is_empty() {
     return None;
   }

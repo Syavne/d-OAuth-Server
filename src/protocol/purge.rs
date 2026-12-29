@@ -27,7 +27,7 @@ use std::collections::{HashMap, HashSet};
 use crate::db::user_repo::normalize_email;
 use crate::error::AppError;
 use crate::state::RedisConn;
-use crate::store::{Store, StoreError, durability_barrier, grants, sha256_hex};
+use crate::store::{Store, StoreError, grants, sha256_hex};
 
 /// How many records one subject purge removed, per key kind.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -260,15 +260,17 @@ pub async fn purge_sibling_sessions(
   Ok(revoked)
 }
 
-/// Delete every grant family and standalone refresh record whose `client_id`
-/// names `client_id`.
+/// Delete every grant family (and its member access/refresh/JWT records)
+/// indexed for `client_id`.
 ///
 /// CIMD -03 §6.1: a terminal `client_id` mismatch SHOULD invalidate the
-/// client's outstanding refresh tokens immediately. Grant families cascade
-/// through [`grants::revoke`] (deleting member access/refresh/JWT markers and
-/// the grant record); any orphaned standalone refresh records are deleted and
-/// a durability barrier is applied. A Redis failure propagates fail-closed so
-/// the caller never proceeds with a stale grant set.
+/// client's outstanding refresh tokens immediately. Every grant creation and
+/// token-member write adds its grant id to the client-grant index, so the
+/// purge is scoped to this client and never scans the global token keyspace
+/// from an externally triggerable path. Grant families cascade through
+/// [`grants::revoke`] (deleting member access/refresh/JWT markers and the
+/// grant record). A Redis failure propagates fail-closed so the caller never
+/// proceeds with a stale grant set.
 ///
 /// # Errors
 ///
@@ -278,42 +280,26 @@ pub async fn purge_client_grants(
   store: &Store,
   client_id: &str,
 ) -> Result<u64, AppError> {
+  let index_key = store.client_grants_key(client_id);
+  let grant_ids: Vec<String> = redis::cmd("SMEMBERS")
+    .arg(&index_key)
+    .query_async(conn)
+    .await
+    .map_err(store_mapped)?;
   let mut removed = 0_u64;
-  let grant_prefix = store.grant_key_prefix();
-  let mut grant_ids = Vec::new();
-  for key in scan_keys(conn, &grant_prefix).await? {
-    if key.ends_with(":tokens") {
-      continue;
-    }
-    let fields = read_fields(conn, &key).await?;
-    if fields.get("client_id").is_some_and(|id| id == client_id)
-      && let Some(grant_id) = key.strip_prefix(&grant_prefix)
-    {
-      grant_ids.push(grant_id.to_owned());
-    }
-  }
   for grant_id in &grant_ids {
     let deleted = grants::revoke(conn, store, grant_id)
       .await
       .map_err(AppError::from)?;
     removed = removed.saturating_add(deleted);
-  }
-
-  let refresh_prefix = store.refresh_key_prefix();
-  let mut standalone = 0_u64;
-  for key in scan_keys(conn, &refresh_prefix).await? {
-    let fields = read_fields(conn, &key).await?;
-    if fields.get("client_id").is_some_and(|id| id == client_id) {
-      del_key(conn, &key).await?;
-      standalone = standalone.saturating_add(1);
-    }
-  }
-  if standalone > 0 {
-    durability_barrier(conn, store)
+    let _: i64 = redis::cmd("SREM")
+      .arg(&index_key)
+      .arg(grant_id)
+      .query_async(conn)
       .await
-      .map_err(AppError::from)?;
+      .map_err(store_mapped)?;
   }
-  Ok(removed.saturating_add(standalone))
+  Ok(removed)
 }
 
 /// Whether a record's `subject` field names this user by email or id.
@@ -376,12 +362,16 @@ fn store_mapped(error: redis::RedisError) -> AppError {
 mod tests {
   use std::time::Duration;
 
-  use super::{PurgedSubject, purge_sibling_sessions, purge_subject};
+  use super::{PurgedSubject, purge_client_grants, purge_sibling_sessions, purge_subject};
   use crate::{
     config::DurabilityMode,
     error::{AppError, OAuthErrorCode},
     state::RedisConn,
-    store::Store,
+    store::{
+      Store,
+      grants::{GrantRecord, create as create_grant},
+      tokens::{AccessRecord, RefreshRecord, put_access, put_refresh},
+    },
   };
 
   #[derive(Debug, thiserror::Error)]
@@ -453,6 +443,135 @@ mod tests {
     if !exists(conn, key).await? {
       return Err(TestError::Unexpected(format!("key missing: {key}")));
     }
+    Ok(())
+  }
+
+  /// The client-scoped purge follows the per-client grant index and revokes
+  /// only that client's families; an unrelated malformed key under the global
+  /// grant prefix is never read (proving it does not scan the keyspace).
+  #[tokio::test]
+  async fn purge_client_grants_uses_client_index_and_spares_other_clients() -> TestResult {
+    let (mut conn, store) = harness().await?;
+    let client_a = "https://client-a.example/cimd.json";
+    let client_b = "https://client-b.example/cimd.json";
+
+    for (client, grant, refresh, access) in [
+      (client_a, "grant-a", "refresh-a", "access-a"),
+      (client_b, "grant-b", "refresh-b", "access-b"),
+    ] {
+      create_grant(
+        &mut conn,
+        &store,
+        &GrantRecord {
+          grant_id: grant.to_owned(),
+          client_id: client.to_owned(),
+          subject: "user-1".to_owned(),
+          scope: "api:read".to_owned(),
+          aud: Vec::new(),
+        },
+        Duration::from_secs(3600),
+      )
+      .await?;
+      put_access(
+        &mut conn,
+        &store,
+        access,
+        &AccessRecord {
+          client_id: client.to_owned(),
+          grant_id: grant.to_owned(),
+          scope: "api:read".to_owned(),
+          subject: "user-1".to_owned(),
+          cnf: String::new(),
+          aud: Vec::new(),
+        },
+        Duration::from_secs(300),
+      )
+      .await?;
+      put_refresh(
+        &mut conn,
+        &store,
+        refresh,
+        &RefreshRecord {
+          client_id: client.to_owned(),
+          grant_id: grant.to_owned(),
+          scope: "api:read".to_owned(),
+          subject: "user-1".to_owned(),
+          cnf: String::new(),
+          aud: Vec::new(),
+        },
+        Duration::from_secs(3600),
+      )
+      .await?;
+    }
+
+    // A wrong-type key under the global grant prefix would make a keyspace
+    // scan fail; the indexed purge must never touch it.
+    let poison = store.grant_key("poison-non-indexed");
+    redis::cmd("SET")
+      .arg(&poison)
+      .arg("not-a-hash")
+      .arg("PX")
+      .arg(60_000)
+      .query_async::<()>(&mut conn)
+      .await?;
+
+    let removed = purge_client_grants(&mut conn, &store, client_a).await?;
+    if removed == 0 {
+      return Err(TestError::Unexpected(
+        "client-scoped purge must remove the indexed grant family".to_owned(),
+      ));
+    }
+    for key in [
+      store.grant_key("grant-a"),
+      store.grant_tokens_key("grant-a"),
+      store.refresh_key("refresh-a"),
+      store.access_key("access-a"),
+    ] {
+      require_gone(&mut conn, &key).await?;
+    }
+    let index_a = store.client_grants_key(client_a);
+    if exists(&mut conn, &index_a).await? {
+      return Err(TestError::Unexpected(
+        "the purged client's grant index must be empty/removed".to_owned(),
+      ));
+    }
+    for key in [
+      store.grant_key("grant-b"),
+      store.grant_tokens_key("grant-b"),
+      store.refresh_key("refresh-b"),
+      store.access_key("access-b"),
+      store.client_grants_key(client_b),
+      poison,
+    ] {
+      require_present(&mut conn, &key).await?;
+    }
+
+    // A refresh record written without a grant record still lands in the
+    // per-client index via the member write, so it is purged too.
+    let client_c = "https://client-c.example/cimd.json";
+    put_refresh(
+      &mut conn,
+      &store,
+      "orphan-refresh",
+      &RefreshRecord {
+        client_id: client_c.to_owned(),
+        grant_id: "orphan-grant".to_owned(),
+        scope: "api:read".to_owned(),
+        subject: "user-1".to_owned(),
+        cnf: String::new(),
+        aud: Vec::new(),
+      },
+      Duration::from_secs(3600),
+    )
+    .await?;
+    let removed_orphan = purge_client_grants(&mut conn, &store, client_c).await?;
+    if removed_orphan == 0 {
+      return Err(TestError::Unexpected(
+        "orphaned refresh record must be reachable through the client index".to_owned(),
+      ));
+    }
+    require_gone(&mut conn, &store.refresh_key("orphan-refresh")).await?;
+    require_gone(&mut conn, &store.client_grants_key(client_c)).await?;
     Ok(())
   }
 

@@ -31,7 +31,13 @@ use merge::merge_claims;
 use request_uri::resolve_uri;
 use verify::verify_request_object;
 
-use crate::{db::client_repo::Client, error::AppError, state::RedisConn, store::Store};
+use crate::{
+  db::client_repo::Client,
+  error::AppError,
+  jose::jwks::{self, ClientJwksError},
+  state::RedisConn,
+  store::Store,
+};
 
 /// PAR `request_uri` URN prefix (RFC 9126 §3); the suffix is the PAR id.
 pub const PAR_REQUEST_URI_PREFIX: &str = "urn:ietf:params:oauth:request_uri:";
@@ -82,7 +88,8 @@ pub async fn resolve(
       "request and request_uri must not both be present",
     )),
     (Some(jwt), None) => {
-      let claims = verify_request_object(input.client, input.issuer, jwt)?;
+      let jwks_doc = resolve_jar_jwks(conn, store, input.client).await?;
+      let claims = verify_request_object(input.client, input.issuer, jwt, &jwks_doc)?;
       merge_claims(input.query, &claims, &input.client.client_id)
     }
     (None, Some(uri)) => {
@@ -98,6 +105,19 @@ pub async fn resolve(
       })
     }
   }
+}
+
+/// Resolve the JWKS used to verify a signed request object, mapping
+/// missing/unfetchable keys to `invalid_request_object` and preserving the
+/// fail-closed store mapping for dependency outages.
+pub(super) async fn resolve_jar_jwks(
+  conn: &mut RedisConn,
+  store: &Store,
+  client: &Client,
+) -> Result<serde_json::Value, AppError> {
+  jwks::resolve_client_jwks(conn, store, client)
+    .await
+    .map_err(ClientJwksError::into_invalid_request_object)
 }
 
 /// Enforce the JAR/PAR-mandatory rule: a confidential client (any

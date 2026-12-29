@@ -65,7 +65,7 @@ pub struct ParContext<'a> {
   /// `redirect_uri`.
   pub allow_localhost_redirect: bool,
   /// CIMD resolution settings; `None` when `config.cimd_enabled` is off.
-  pub cimd: Option<CimdRequest<'a>>,
+  pub cimd: Option<CimdRequest>,
   /// Config `resource_indicators_enabled`: off + any `resource` present is
   /// `invalid_target` (fail-closed, no silent drop).
   pub resource_indicators_enabled: bool,
@@ -112,7 +112,6 @@ pub async fn push_authorization_request(
     token_endpoint: ctx.token_endpoint,
     now: ctx.now,
     cimd: ctx.cimd.as_ref().map(|settings| cimd::CimdSettings {
-      token_prefix: settings.token_prefix,
       max_bytes: settings.max_bytes,
       timeout: settings.timeout,
       allow_localhost: ctx.allow_localhost_redirect,
@@ -313,7 +312,6 @@ pub async fn par_handler(
     par_ttl: state.config.ttl.par,
     allow_localhost_redirect: state.config.allow_localhost_redirect,
     cimd: state.config.cimd_enabled.then(|| CimdRequest {
-      token_prefix: &state.config.redis.token_key_prefix,
       max_bytes: state.config.cimd_max_bytes,
       timeout: state.config.cimd_fetch_timeout,
       cache_min_secs: state.config.cimd_cache_min.as_secs(),

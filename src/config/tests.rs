@@ -147,6 +147,19 @@ fn config_rejects_issuer_with_path() {
 }
 
 #[test]
+fn config_rejects_issuer_path_with_trailing_slash() {
+  let mut map = base();
+  map.insert(
+    "issuer".to_owned(),
+    Value::String("https://auth.example.com/tenant/".to_owned()),
+  );
+  assert!(matches!(
+    try_load(&map),
+    Err(ConfigError::IssuerHasPath { .. })
+  ));
+}
+
+#[test]
 fn config_rejects_issuer_with_query_or_fragment() {
   for issuer in [
     "https://auth.example.com?tenant=1",
@@ -175,6 +188,15 @@ fn config_rejects_refresh_longer_than_session_with_cors() {
       session_secs: 43_200,
     })
   ));
+}
+
+#[test]
+fn config_wildcard_cors_is_not_effective_cors() -> Result<(), Box<dyn Error>> {
+  let mut map = base();
+  map.insert("cors_allowed_origins".to_owned(), json!(["*"]));
+  let cfg = try_load(&map)?;
+  assert_eq!(cfg.cors_allowed_origins, vec!["*".to_owned()]);
+  Ok(())
 }
 
 #[test]

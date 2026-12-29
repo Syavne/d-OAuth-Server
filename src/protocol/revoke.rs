@@ -79,7 +79,7 @@ pub struct RevokeContext<'a> {
   /// CIMD resolution settings for a registration-free fallback; `None` when
   /// `config.cimd_enabled` is off (RFC 7009 §2.1: a registration-free
   /// client revokes its own token through this same path).
-  pub cimd: Option<crate::protocol::cimd::CimdSettings<'a>>,
+  pub cimd: Option<crate::protocol::cimd::CimdSettings>,
   /// Correlating request id for the audit event, when present.
   pub request_id: Option<&'a str>,
 }
@@ -427,7 +427,6 @@ pub async fn revoke_handler(
       .config
       .cimd_enabled
       .then(|| crate::protocol::cimd::CimdSettings {
-        token_prefix: &state.config.redis.token_key_prefix,
         max_bytes: state.config.cimd_max_bytes,
         timeout: state.config.cimd_fetch_timeout,
         allow_localhost: state.config.allow_localhost_redirect,

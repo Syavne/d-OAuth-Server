@@ -223,7 +223,7 @@ pub struct IntrospectContext<'a> {
   /// `config.cimd_enabled` is off. Only `private_key_jwt` documents may
   /// introspect (RFC 7662 §2.3): a `none` principal is still rejected in
   /// [`authenticate`].
-  pub cimd: Option<crate::protocol::cimd::CimdSettings<'a>>,
+  pub cimd: Option<crate::protocol::cimd::CimdSettings>,
   /// Token service: pepper-retried lookup plus configured lifetimes.
   pub service: &'a TokenService,
   /// AS access-token signer for the JWT path, built per request from the
@@ -752,7 +752,6 @@ pub async fn handler(
       .config
       .cimd_enabled
       .then(|| crate::protocol::cimd::CimdSettings {
-        token_prefix: &state.config.redis.token_key_prefix,
         max_bytes: state.config.cimd_max_bytes,
         timeout: state.config.cimd_fetch_timeout,
         allow_localhost: state.config.allow_localhost_redirect,

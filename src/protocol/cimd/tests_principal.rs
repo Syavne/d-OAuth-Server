@@ -162,12 +162,11 @@ fn auth_stores(h: &mut Harness) -> AuthStores<'_> {
   }
 }
 
-fn auth_ctx_for<'a>(endpoint: &'a str, token_prefix: &'a str) -> AuthContext<'a> {
+fn auth_ctx_for(endpoint: &str) -> AuthContext<'_> {
   AuthContext {
     token_endpoint: endpoint,
     now: OffsetDateTime::now_utc(),
     cimd: Some(CimdSettings {
-      token_prefix,
       max_bytes: 5_120,
       timeout: Duration::from_secs(2),
       allow_localhost: false,
@@ -381,7 +380,6 @@ async fn redeem(
     jwt_signer: None,
     resource_indicators_enabled: false,
     cimd: Some(CimdSettings {
-      token_prefix: &h.token_prefix,
       max_bytes: 5_120,
       timeout: Duration::from_secs(2),
       allow_localhost: false,
@@ -503,6 +501,80 @@ async fn token_accepts_cimd_jwks_uri_with_cached_jwks() -> TestResult {
   Ok(())
 }
 
+/// A signed JAR request object verifies against the cached remote `jwks_uri`
+/// key set, using the shared resolver rather than requiring an inline `jwks`.
+#[tokio::test]
+async fn cimd_jwks_uri_signed_jar_authorizes_with_cached_keys() -> TestResult {
+  let mut h = harness().await?;
+  let url = unique("jwksurijar");
+  let jwks_uri = "https://keys.example.test/jar-jwks.json";
+  let key = DocKey::generate("jwks-uri-jar-key")?;
+  let mut document = document(
+    &url,
+    Some("private_key_jwt"),
+    &["authorization_code"],
+    "api:read",
+    None,
+    false,
+  );
+  document.jwks_uri = Some(jwks_uri.to_owned());
+  seed_cimd(&mut h, &url, &document).await?;
+  let cache_key = h.store.client_jwks_key(&sha256_hex(jwks_uri.as_bytes()));
+  let payload = serde_json::to_string(&key.jwks)
+    .map_err(|error| TestError::Unexpected(format!("jwks serialize: {error}")))?;
+  redis::cmd("SET")
+    .arg(&cache_key)
+    .arg(payload)
+    .arg("EX")
+    .arg(300)
+    .query_async::<()>(&mut h.conn)
+    .await?;
+  let request = key.request_object(
+    "jwks-uri-jar-key",
+    &url,
+    ISSUER,
+    serde_json::json!({
+      "client_id": url,
+      "response_type": "code",
+      "redirect_uri": REDIRECT,
+      "scope": "api:read",
+      "code_challenge": CHALLENGE,
+      "code_challenge_method": "S256",
+      "state": "jar-state",
+    }),
+  )?;
+  let query = HashMap::from([
+    ("client_id".to_owned(), url.clone()),
+    ("request".to_owned(), request),
+  ]);
+  let validated = validate(AuthorizeInput {
+    pool: &h.pool,
+    keys: &h.ring,
+    conn: &mut h.conn,
+    store: &h.store,
+    issuer: ISSUER,
+    allow_localhost_redirect: false,
+    cimd: Some(CimdRequest {
+      max_bytes: 5_120,
+      timeout: Duration::from_secs(2),
+      cache_min_secs: 60,
+      cache_max_secs: 900,
+      fetcher: ssrf_fetcher(),
+    }),
+    query: &query,
+    resources: Vec::new(),
+    resource_indicators_enabled: false,
+  })
+  .await
+  .map_err(|failure| TestError::Unexpected(format!("jwks_uri JAR rejected: {}", failure.code())))?;
+  if validated.client_id != url || validated.redirect_uri != REDIRECT {
+    return Err(TestError::Unexpected(
+      "jwks_uri JAR bound the wrong request".to_owned(),
+    ));
+  }
+  Ok(())
+}
+
 /// A blocked `jwks_uri` fails closed as `invalid_client` without a fetch.
 #[tokio::test]
 async fn cimd_jwks_uri_fetch_failure_fails_closed() -> TestResult {
@@ -584,9 +656,7 @@ async fn cimd_client_id_mismatch_purges_refresh_tokens() -> TestResult {
   );
   wrong.client_id = "https://other.invalid/cimd.json".to_owned();
   seed_cimd(&mut h, &url, &wrong).await?;
-  let token_prefix = h.token_prefix.clone();
   let settings = CimdSettings {
-    token_prefix: &token_prefix,
     max_bytes: 5_120,
     timeout: Duration::from_secs(2),
     allow_localhost: false,
@@ -685,8 +755,7 @@ async fn token_rejects_cimd_secret_method() -> TestResult {
     peer_certs: None,
   };
   let endpoint = h.endpoint.clone();
-  let token_prefix = h.token_prefix.clone();
-  let ctx = auth_ctx_for(&endpoint, &token_prefix);
+  let ctx = auth_ctx_for(&endpoint);
   match authenticate_client(&mut auth_stores(&mut h), &ctx, &req).await {
     Err(error) if error.code() == OAuthErrorCode::InvalidClient => Ok(()),
     Err(error) => Err(TestError::Unexpected(format!(
@@ -879,9 +948,7 @@ async fn cimd_client_jar_or_par() -> TestResult {
     ("state".to_owned(), "par-state".to_owned()),
   ]);
   let endpoint = h.endpoint.clone();
-  let token_prefix = h.token_prefix.clone();
   let cimd_request = CimdRequest {
-    token_prefix: &token_prefix,
     max_bytes: 5_120,
     timeout: Duration::from_secs(2),
     cache_min_secs: 60,
@@ -928,7 +995,6 @@ async fn cimd_client_jar_or_par() -> TestResult {
     issuer: ISSUER,
     allow_localhost_redirect: false,
     cimd: Some(CimdRequest {
-      token_prefix: &h.token_prefix,
       max_bytes: 5_120,
       timeout: Duration::from_secs(2),
       cache_min_secs: 60,
@@ -977,7 +1043,6 @@ async fn cimd_client_jar_or_par() -> TestResult {
     issuer: ISSUER,
     allow_localhost_redirect: false,
     cimd: Some(CimdRequest {
-      token_prefix: &h.token_prefix,
       max_bytes: 5_120,
       timeout: Duration::from_secs(2),
       cache_min_secs: 60,
@@ -1055,12 +1120,10 @@ async fn cimd_client_can_revoke() -> TestResult {
 
   let service = TokenService::new(&h.ttl, &h.ring)?;
   let endpoint = h.endpoint.clone();
-  let token_prefix = h.token_prefix.clone();
   let ctx = RevokeContext {
     token_endpoint: &endpoint,
     now: OffsetDateTime::now_utc(),
     cimd: Some(CimdSettings {
-      token_prefix: &token_prefix,
       max_bytes: 5_120,
       timeout: Duration::from_secs(2),
       allow_localhost: false,
@@ -1175,7 +1238,6 @@ async fn cimd_none_cannot_introspect() -> TestResult {
   )
   .await?;
   let service = TokenService::new(&h.ttl, &h.ring)?;
-  let token_prefix = h.token_prefix.clone();
   let mut stores = IntrospectStores {
     pool: &h.pool,
     keys: &h.ring,
@@ -1187,7 +1249,6 @@ async fn cimd_none_cannot_introspect() -> TestResult {
     now_unix: now_unix(),
     resource_indicators_enabled: false,
     cimd: Some(CimdSettings {
-      token_prefix: &token_prefix,
       max_bytes: 5_120,
       timeout: Duration::from_secs(2),
       allow_localhost: false,
@@ -1292,8 +1353,7 @@ async fn cimd_registered_row_wins_over_document() -> TestResult {
     peer_certs: None,
   };
   let endpoint = h.endpoint.clone();
-  let token_prefix = h.token_prefix.clone();
-  let ctx = auth_ctx_for(&endpoint, &token_prefix);
+  let ctx = auth_ctx_for(&endpoint);
   let authenticated = authenticate_client(&mut auth_stores(&mut h), &ctx, &req)
     .await
     .map_err(|error| TestError::Unexpected(format!("registered row rejected: {error}")))?;
@@ -1339,8 +1399,7 @@ async fn cimd_replayed_assertion_jti_rejected() -> TestResult {
     "cimd-jti-replay-9",
   )?;
   let endpoint = h.endpoint.clone();
-  let token_prefix = h.token_prefix.clone();
-  let ctx = auth_ctx_for(&endpoint, &token_prefix);
+  let ctx = auth_ctx_for(&endpoint);
   let req = assertion_request(&url, &assertion);
   authenticate_client(&mut auth_stores(&mut h), &ctx, &req)
     .await
@@ -1365,9 +1424,7 @@ async fn cimd_replayed_assertion_jti_rejected() -> TestResult {
 async fn cimd_fetch_failure_maps_fail_closed() -> TestResult {
   let mut h = harness().await?;
   let url = unique("missing");
-  let token_prefix = h.token_prefix.clone();
   let fetch_settings = CimdSettings {
-    token_prefix: &token_prefix,
     max_bytes: 5_120,
     timeout: Duration::from_secs(2),
     allow_localhost: false,
@@ -1459,9 +1516,7 @@ async fn cimd_inactive_url_row_never_fetches() -> TestResult {
       "deactivate reported no change".to_owned(),
     ));
   }
-  let token_prefix = h.token_prefix.clone();
   let settings = CimdSettings {
-    token_prefix: &token_prefix,
     max_bytes: 5_120,
     timeout: Duration::from_secs(2),
     allow_localhost: false,
@@ -1549,7 +1604,6 @@ async fn cimd_inactive_registered_row_is_dead() -> TestResult {
     issuer: ISSUER,
     allow_localhost_redirect: false,
     cimd: Some(CimdRequest {
-      token_prefix: &h.token_prefix,
       max_bytes: 5_120,
       timeout: Duration::from_secs(2),
       cache_min_secs: 60,

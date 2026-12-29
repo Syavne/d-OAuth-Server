@@ -27,6 +27,7 @@ differ.
 | `oauth:{state}:refresh:<hash>` | Refresh-token record or tombstone. | `ttl.refresh` (30d) |
 | `oauth:{state}:grant:<id>` | Grant-chain record. | Refresh lifetime |
 | `oauth:{state}:grant:<id>:tokens` | Set of member token hashes for cascade revoke. | Lives with the grant |
+| `oauth:{state}:client_grants:<sha256>` | Per-client set of grant ids (`sha256` of the byte-for-byte `client_id`), maintained by grant creation, token-member writes, and rotation so the CIMD mismatch purge is client-scoped and never scans the global keyspace. | Arm-or-extend to the grant/refresh lifetime (never shortened); members are removed on grant revoke |
 | `oauth:{state}:session:<id>` | Server-side login session. | `ttl.session` (12h) |
 | `oauth:{state}:session:<id>:meta` | Session sidecar: `auth_time`, CSRF secret, bound `request_id`, and the bound post-logout client/URI. | `ttl.session` |
 | `oauth:{state}:par:<id>` | PAR `request_uri` record. | `ttl.par` (90s) |
@@ -48,7 +49,8 @@ differ.
 | `oauth:{state}:cimd:neg:<sha256>` | Negative cache for a transient CIMD fetch failure (network/TLS/timeout, DNS, 5xx/408/429). | 30 seconds |
 | `oauth:{state}:cimd:invalid:<sha256>` | Short completion marker for a fresh-fetch terminal CIMD failure, tagged `redirect` or `metadata` so a retry replays the same `invalid_client` class; waiters do not re-fetch a deterministically invalid document. | 2 seconds |
 | `oauth:{state}:cimd:lock:<sha256>` | Single-flight fetcher election for one uncached CIMD URL; a random token is released with a compare-and-delete Lua script. | `cimd_fetch_timeout_secs` + 1 s (2–11 s) |
-| `oauth:{state}:jwks:<sha256>` | Cached remote client `jwks_uri` key set fetched through the SSRF guard for `private_key_jwt`. | 5 minutes |
+| `oauth:{state}:jwks:<sha256>` | Cached remote client `jwks_uri` key set fetched through the SSRF guard for `private_key_jwt` (used by both assertion auth and JAR verification). | 5 minutes |
+| `oauth:{state}:jwks_neg:<sha256>` | Short negative cache for a failed remote `jwks_uri` fetch. | 30 seconds |
 | `oauth:{rl}:ratelimit:<bucket-hash>` | Fixed-window rate-limit counter. | `rate_limit.window` (60s) |
 
 `<hash>` is a keyed hash for token lookups: tokens are opaque, so the server can

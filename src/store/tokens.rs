@@ -300,6 +300,7 @@ async fn put_access_inner(
 ) -> Result<(), StoreError> {
   let key = store.access_key(token_hash);
   let set_key = store.grant_tokens_key(&record.grant_id);
+  let client_index_key = store.client_grants_key(&record.client_id);
   let pairs = record_pairs(
     &record.client_id,
     &record.grant_id,
@@ -309,9 +310,21 @@ async fn put_access_inner(
     &record.aud,
   );
   retry_op!(conn, store.retry_budget(), async {
-    put_member(conn, &key, &pairs, ttl, &set_key, token_hash, jwt)
-      .await
-      .map_err(store_redis)
+    put_member(
+      conn,
+      MemberWrite {
+        key: &key,
+        ttl,
+        set_key: &set_key,
+        member: token_hash,
+        jwt,
+        client_index_key: &client_index_key,
+        grant_id: &record.grant_id,
+      },
+      &pairs,
+    )
+    .await
+    .map_err(store_redis)
   })
   .map_err(StoreError::Redis)?;
   if apply_barrier {
@@ -359,6 +372,7 @@ async fn put_refresh_inner(
 ) -> Result<(), StoreError> {
   let key = store.refresh_key(token_hash);
   let set_key = store.grant_tokens_key(&record.grant_id);
+  let client_index_key = store.client_grants_key(&record.client_id);
   let pairs = record_pairs(
     &record.client_id,
     &record.grant_id,
@@ -369,9 +383,21 @@ async fn put_refresh_inner(
   );
   // Refresh records never carry a JWT marker: the flag is always clear.
   retry_op!(conn, store.retry_budget(), async {
-    put_member(conn, &key, &pairs, ttl, &set_key, token_hash, None)
-      .await
-      .map_err(store_redis)
+    put_member(
+      conn,
+      MemberWrite {
+        key: &key,
+        ttl,
+        set_key: &set_key,
+        member: token_hash,
+        jwt: None,
+        client_index_key: &client_index_key,
+        grant_id: &record.grant_id,
+      },
+      &pairs,
+    )
+    .await
+    .map_err(store_redis)
   })
   .map_err(StoreError::Redis)?;
   if apply_barrier {
@@ -464,6 +490,7 @@ pub async fn rotate(
   let new_access_key = store.access_key(&input.new_access_hash);
   let grant_key = store.grant_tokens_key(&input.new_refresh.grant_id);
   let grant_record_key = store.grant_key(&input.new_refresh.grant_id);
+  let client_index_key = store.client_grants_key(&input.expected_client_id);
   let map_key = store.rotation_map_key(&request_id);
   let new_refresh_json = input.new_refresh.to_json()?;
   let new_access_json = input.new_access.to_json()?;
@@ -488,6 +515,7 @@ pub async fn rotate(
         grant_record_key: &grant_record_key,
         map_key: &map_key,
         marker_key: &marker_key,
+        client_index_key: &client_index_key,
         expected_client: &input.expected_client_id,
         new_refresh_json: &new_refresh_json,
         new_refresh_ttl: input.new_refresh_ttl,
@@ -526,7 +554,8 @@ async fn invoke_rotate(
     .key(args.grant_key)
     .key(args.map_key)
     .key(args.grant_record_key)
-    .key(args.marker_key);
+    .key(args.marker_key)
+    .key(args.client_index_key);
   invocation
     .arg(args.expected_client)
     .arg(args.new_refresh_json)
@@ -559,6 +588,7 @@ struct InvokeRotate<'a> {
   grant_record_key: &'a str,
   map_key: &'a str,
   marker_key: &'a str,
+  client_index_key: &'a str,
   expected_client: &'a str,
   new_refresh_json: &'a str,
   new_refresh_ttl: Duration,
@@ -750,18 +780,35 @@ fn record_pairs(
 /// exploitable: introspection re-checks `users.disabled` (so a
 /// disabled-subject orphan still introspects inactive) and refresh re-checks
 /// current entitlements before minting.
+/// A grant-member write: record key/TTL, grant index keys, member identity,
+/// and the optional JWT marker.
+struct MemberWrite<'a> {
+  key: &'a str,
+  ttl: Duration,
+  set_key: &'a str,
+  member: &'a str,
+  jwt: Option<&'a JwtMarker<'a>>,
+  client_index_key: &'a str,
+  grant_id: &'a str,
+}
+
 async fn put_member(
   conn: &mut RedisConn,
-  key: &str,
+  write: MemberWrite<'_>,
   pairs: &[(String, String)],
-  ttl: Duration,
-  set_key: &str,
-  member: &str,
-  jwt: Option<&JwtMarker<'_>>,
 ) -> Result<(), StoreError> {
+  let MemberWrite {
+    key,
+    ttl,
+    set_key,
+    member,
+    jwt,
+    client_index_key,
+    grant_id,
+  } = write;
   let dummy = key.to_owned();
   let marker_key = jwt.map(|marker| marker.key).unwrap_or(&dummy);
-  let (flag, marker_ttl, grant_id, client_id, subject) = match jwt {
+  let (flag, marker_ttl, marker_grant_id, marker_client_id, marker_subject) = match jwt {
     Some(marker) => (
       "1",
       marker.ttl.as_millis() as u64,
@@ -776,13 +823,15 @@ async fn put_member(
     .key(key)
     .key(set_key)
     .key(marker_key)
+    .key(client_index_key)
     .arg(ttl.as_millis() as u64)
     .arg(member)
     .arg(flag)
     .arg(marker_ttl)
-    .arg(grant_id)
-    .arg(client_id)
-    .arg(subject);
+    .arg(marker_grant_id)
+    .arg(marker_client_id)
+    .arg(marker_subject)
+    .arg(grant_id);
   for (field, value) in pairs {
     invocation.arg(field).arg(value);
   }

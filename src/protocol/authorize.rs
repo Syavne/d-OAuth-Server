@@ -42,10 +42,7 @@ use crate::{
 /// `client_id` take the existing unknown-client path, so enabling the feature
 /// is the sole switch (CIMD draft §3/§4.1).
 #[derive(Clone)]
-pub struct CimdRequest<'a> {
-  /// Token keyspace prefix carrying the `{state}` hash tag, for the
-  /// `cimd:<sha256(url)>` document cache.
-  pub token_prefix: &'a str,
+pub struct CimdRequest {
   /// Maximum accepted document size (`config.cimd_max_bytes`).
   pub max_bytes: usize,
   /// Total fetch budget (`config.cimd_fetch_timeout`).
@@ -60,12 +57,13 @@ pub struct CimdRequest<'a> {
   pub(crate) fetcher: cimd::CimdFetcher,
 }
 
-impl std::fmt::Debug for CimdRequest<'_> {
+impl std::fmt::Debug for CimdRequest {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("CimdRequest")
-      .field("token_prefix", &self.token_prefix)
       .field("max_bytes", &self.max_bytes)
       .field("timeout", &self.timeout)
+      .field("cache_min_secs", &self.cache_min_secs)
+      .field("cache_max_secs", &self.cache_max_secs)
       .finish_non_exhaustive()
   }
 }
@@ -86,7 +84,7 @@ pub struct AuthorizeInput<'a> {
   /// an RFC 8252 §7.3 loopback redirect host.
   pub allow_localhost_redirect: bool,
   /// CIMD resolution settings; `None` when `config.cimd_enabled` is off.
-  pub cimd: Option<CimdRequest<'a>>,
+  pub cimd: Option<CimdRequest>,
   /// Raw query parameters as received.
   pub query: &'a HashMap<String, String>,
   /// Repeated `resource` indicators (RFC 8707) in wire order, captured from
@@ -253,7 +251,8 @@ pub async fn validate(mut input: AuthorizeInput<'_>) -> Result<ValidatedRequest,
   // A registration-free CIMD client resolves through the same JAR entry
   // point as a registered row, but against a synthetic principal
   // materialized from the validated document (CIMD draft §4.1/§5): its
-  // inline `jwks` verifies request objects, `require_par_or_jar` keeps the
+  // inline `jwks` or cached `jwks_uri` verifies request objects,
+  // `require_par_or_jar` keeps the
   // PAR/JAR matrix (a `private_key_jwt` document must use PAR or JAR, a
   // `none` document may use the plain query), and a PAR-issued `request_uri`
   // binds to the document URL exactly as a row id would.

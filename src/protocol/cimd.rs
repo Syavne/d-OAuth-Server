@@ -26,7 +26,8 @@
 //!   `client_secret_basic`). Every shared-secret method is rejected.
 //! - `private_key_jwt` requires exactly one of `jwks` (inline) and a guarded
 //!   `jwks_uri`; the remote set is fetched through the SSRF guard and cached
-//!   under `{state}` for five minutes by the assertion path.
+//!   under `{state}` for five minutes by the shared client-JWKS resolver used
+//!   by both assertion authentication and JAR verification.
 //! - `redirect_uris` MUST be a non-empty array. Every URI must be `https`, or
 //!   plaintext `http` to an RFC 8252 §7.3 loopback host (`127.0.0.1`, `[::1]`,
 //!   and `localhost` only while `allow_localhost` is set). The checks delegate
@@ -134,7 +135,7 @@ pub struct CimdDocument {
   /// Space-delimited scope bound for the client.
   #[serde(default)]
   pub scope: Option<String>,
-  /// Inline JWKS (required for `private_key_jwt`).
+  /// Inline JWKS (one of `jwks`/`jwks_uri` for `private_key_jwt`).
   #[serde(default)]
   pub jwks: Option<serde_json::Value>,
   /// Remote JWKS URI (mutually exclusive with `jwks`).
@@ -157,7 +158,7 @@ pub struct CimdDocument {
 pub enum CimdAuthMethod {
   /// Public client (the registration-free default).
   None,
-  /// `private_key_jwt` with an inline JWKS.
+  /// `private_key_jwt` with an inline `jwks` or a guarded `jwks_uri`.
   PrivateKeyJwt,
 }
 
@@ -201,9 +202,9 @@ impl ValidatedCimd {
   /// [`client_repo::Client`] so every existing code path works unchanged.
   ///
   /// Field mapping: `client_id` is the document URL; the auth method, grant
-  /// allowlist, scope bound, DPoP flag, and inline `jwks` come from the
-  /// validated document; secrets, mTLS pins, `jwks_uri`, pre-registered
-  /// `request_uris`, contacts, and PII are empty; `access_token_format` is
+  /// allowlist, scope bound, DPoP flag, and `jwks`/`jwks_uri` come from the
+  /// validated document; secrets, mTLS pins, pre-registered `request_uris`,
+  /// contacts, and PII are empty; `access_token_format` is
   /// always `opaque` (a document can never opt into JWT); the row is active
   /// with fresh timestamps and a random surrogate id. No row is written: the
   /// value is in-memory only, and the next resolution revalidates the cached
@@ -461,10 +462,7 @@ pub fn invalid_cache_key(token_prefix: &str, client_id_url: &str) -> String {
 /// existing unknown-client behavior. `Some` enables the registered-row-wins
 /// fallback for that consumer.
 #[derive(Clone)]
-pub struct CimdSettings<'a> {
-  /// Token keyspace prefix carrying the `{state}` hash tag, for the
-  /// `cimd:<sha256(url)>` document cache.
-  pub token_prefix: &'a str,
+pub struct CimdSettings {
   /// Maximum accepted document size (`config.cimd_max_bytes`).
   pub max_bytes: usize,
   /// Total fetch budget (`config.cimd_fetch_timeout`).
@@ -482,13 +480,14 @@ pub struct CimdSettings<'a> {
   pub(crate) fetcher: CimdFetcher,
 }
 
-impl std::fmt::Debug for CimdSettings<'_> {
+impl std::fmt::Debug for CimdSettings {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("CimdSettings")
-      .field("token_prefix", &self.token_prefix)
       .field("max_bytes", &self.max_bytes)
       .field("timeout", &self.timeout)
       .field("allow_localhost", &self.allow_localhost)
+      .field("cache_min_secs", &self.cache_min_secs)
+      .field("cache_max_secs", &self.cache_max_secs)
       .finish_non_exhaustive()
   }
 }
@@ -509,8 +508,8 @@ impl std::fmt::Debug for CimdSettings<'_> {
 ///
 /// Only `none` and `private_key_jwt` documents can resolve here: validation
 /// rejects every shared-secret and mTLS method before a principal exists
-/// (CIMD draft §4.1), and a `private_key_jwt` document resolves only with an
-/// inline `jwks` (no second fetch on the auth path).
+/// (CIMD draft §4.1); a `private_key_jwt` document resolves with either an
+/// inline `jwks` or a guarded, cached `jwks_uri`.
 ///
 /// # Errors
 ///
@@ -523,7 +522,7 @@ pub async fn resolve_client(
   keys: &KeyRing,
   conn: &mut RedisConn,
   store: &Store,
-  settings: Option<CimdSettings<'_>>,
+  settings: Option<CimdSettings>,
   client_id: &str,
 ) -> Result<Option<client_repo::Client>, CimdError> {
   let row = client_repo::find_by_client_id_any_state(pool, keys, client_id)
@@ -619,9 +618,16 @@ fn effective_cache_ttl_secs(cache: ssrf::CacheControl, limits: CimdLimits) -> u6
   }
   match cache.max_age_secs {
     Some(0) => 0,
-    Some(secs) => secs.clamp(limits.cache_min_secs, limits.cache_max_secs),
+    Some(secs) => clamp_cache_ttl_secs(secs, limits),
     None => limits.cache_max_secs,
   }
+}
+
+/// Clamp `secs` into the configured bounds without panicking if a library
+/// caller supplies inverted bounds (`min > max` collapses to `max`).
+fn clamp_cache_ttl_secs(secs: u64, limits: CimdLimits) -> u64 {
+  let max = limits.cache_max_secs;
+  secs.clamp(limits.cache_min_secs.min(max), max)
 }
 
 /// Validate the Client Identifier URL shape (CIMD §3).
@@ -638,7 +644,11 @@ pub(crate) fn validate_client_id_url(raw: &str) -> Result<(), CimdError> {
   let Some(rest) = raw.strip_prefix("https://") else {
     return Err(CimdError::InvalidClientIdUrl);
   };
-  if rest.is_empty() || raw.contains('?') || raw.contains('#') {
+  if rest.is_empty()
+    || raw.contains(['?', '#'])
+    || raw.contains('\\')
+    || raw.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+  {
     return Err(CimdError::InvalidClientIdUrl);
   }
   let (authority, path) = match rest.find('/') {
@@ -684,7 +694,7 @@ pub(crate) fn validate_client_id_url(raw: &str) -> Result<(), CimdError> {
 ///
 /// Returns the specific [`CimdError`] for the first violated rule. The
 /// checks are ordered cheapest/most-specific first: identifier echo, auth
-/// method and JWKS policy, redirect set, scope subset, grant subset.
+/// method and JWKS policy, redirect set, scope subset, grant/response types.
 pub fn validate_document(
   client_id_url: &str,
   document: &CimdDocument,
@@ -704,8 +714,9 @@ pub fn validate_document(
 
   // CIMD §4.1: jwks and jwks_uri MUST NOT both be present; a private_key_jwt
   // client MUST carry exactly one of them. A jwks_uri is validated as a
-  // guarded https URL here and fetched later by the assertion path through
-  // the SSRF guard (and cached there).
+  // guarded https URL here and fetched later by the shared client-JWKS
+  // resolver through the SSRF guard (cached and shared by assertion auth and
+  // JAR verification).
   if document.jwks.is_some() && document.jwks_uri.is_some() {
     return Err(CimdError::JwksBothPresent);
   }
@@ -941,6 +952,9 @@ async fn resolve_under_lock(
     match validate_document_with_purge(conn, store, client_id_url, &document, validation).await {
       Ok(validated) => validated,
       Err(error) => {
+        if matches!(error, CimdError::Backend(_)) {
+          return Err(error);
+        }
         if put_invalid(conn, &keys.invalid_key, InvalidClass::of(&error))
           .await
           .is_err()
@@ -952,7 +966,7 @@ async fn resolve_under_lock(
     };
   let ttl_secs = match document.cache_ttl_secs {
     Some(0) => 0,
-    Some(secs) => secs.clamp(limits.cache_min_secs, limits.cache_max_secs),
+    Some(secs) => clamp_cache_ttl_secs(secs, limits),
     None => limits.cache_max_secs,
   };
   if ttl_secs > 0

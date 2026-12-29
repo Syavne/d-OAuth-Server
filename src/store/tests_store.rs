@@ -1232,11 +1232,24 @@ async fn store_rotation_grace_tombstone_and_grant_index_ttl() -> TestResult {
     ));
   }
   assert_ttl_within(index_ttl, refresh_ttl)?;
+  let client_index_key = store.client_grants_key(&client);
+  let member: bool = redis::cmd("SISMEMBER")
+    .arg(&client_index_key)
+    .arg(&grant)
+    .query_async(&mut conn)
+    .await?;
+  if !member {
+    return Err(TestError::Unexpected(
+      "client grant index must track the grant id".to_owned(),
+    ));
+  }
+  assert_ttl_within(pttl_ms(&mut conn, &client_index_key).await?, refresh_ttl)?;
 
-  // Simulate the index having expired: the rotation script must re-arm it
-  // rather than recreate it persistent.
+  // Simulate the indexes having expired: the rotation script must re-arm
+  // them rather than recreate them persistent.
   let _: () = redis::cmd("DEL")
     .arg(&index_key)
+    .arg(&client_index_key)
     .query_async(&mut conn)
     .await?;
   let outcome = tokens::rotate(
@@ -1250,6 +1263,7 @@ async fn store_rotation_grace_tombstone_and_grant_index_ttl() -> TestResult {
     return Err(TestError::Unexpected("rotation must apply".to_owned()));
   }
   assert_ttl_within(pttl_ms(&mut conn, &index_key).await?, refresh_ttl)?;
+  assert_ttl_within(pttl_ms(&mut conn, &client_index_key).await?, refresh_ttl)?;
 
   let request_id = tokens::derive_rotation_id(pepper, &old)?;
   assert_ttl_within(
@@ -2646,12 +2660,17 @@ async fn store_grant_revoke_drains_mid_cascade_members() -> TestResult {
   // single-shot script can never see).
   let set_key = store.grant_tokens_key(&grant);
   let grant_key = store.grant_key(&grant);
+  let client_index_key = store.client_grants_key(&client);
   let mut first = super::SCRIPT_GRANT_REVOKE.prepare_invoke();
-  first.key(set_key.as_str()).key(grant_key.as_str());
+  first
+    .key(set_key.as_str())
+    .key(grant_key.as_str())
+    .key(client_index_key.as_str());
   first
     .arg(store.refresh_key_prefix().as_str())
     .arg(store.access_key_prefix().as_str())
-    .arg(store.jwt_key_prefix().as_str());
+    .arg(store.jwt_key_prefix().as_str())
+    .arg(&grant);
   let _: u64 = first.invoke_async(&mut conn).await?;
 
   let late_refresh = unique("late-refresh");

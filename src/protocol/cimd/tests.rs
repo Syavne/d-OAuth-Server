@@ -347,6 +347,9 @@ fn cimd_rejects_invalid_client_id_url_shape() -> TestResult {
     "https://example.com/cb?x=1",
     "https://user@example.com/cb",
     "http://example.com/cb",
+    "https://example.com/a\\..\\b",
+    "https://example.com/foo\\bar",
+    "https://example.com/a b",
   ] {
     match validate_client_id_url(bad) {
       Err(CimdError::InvalidClientIdUrl) => {}
@@ -365,6 +368,74 @@ fn cimd_rejects_invalid_client_id_url_shape() -> TestResult {
       return Err(TestError::Unexpected(format!(
         "{good} must be accepted, got {error}"
       )));
+    }
+  }
+  Ok(())
+}
+
+/// A backend failure while purging a mismatched document must not be cached
+/// as a terminal `invalid_client` marker: repeat resolution keeps surfacing
+/// `CimdError::Backend` until the dependency recovers.
+#[tokio::test]
+async fn cimd_backend_failure_not_cached_as_invalid() -> TestResult {
+  let manager = crate::test_support::redis_manager()
+    .await
+    .map_err(|error| TestError::Unexpected(format!("shared redis: {error}")))?;
+  let mut conn = RedisConn::Single(manager);
+  let (prefix, _ratelimit) = crate::test_support::unique_prefixes();
+  let url = "https://client.invalid/backend-failure.json";
+  let mut wrong = document_value(url, &["https://client.invalid/cb"]);
+  wrong["client_id"] = json!("https://client.invalid/other.json");
+  let document = parse(wrong)?;
+  let fetcher: CimdFetcher = Arc::new(move |_url: &str, _limits: CimdLimits| {
+    let document = document.clone();
+    boxed(async move { Ok(document) })
+  });
+  // Force the purge's grant-index read/hash pass to fail with WRONGTYPE.
+  let poison = format!("{prefix}client_grants:{}", sha256_hex(url.as_bytes()));
+  redis::cmd("SET")
+    .arg(&poison)
+    .arg("not-a-set")
+    .arg("EX")
+    .arg(60)
+    .query_async::<()>(&mut conn)
+    .await
+    .map_err(|error| TestError::Unexpected(format!("seed poison: {error}")))?;
+  let enabled = scopes();
+  let validation = CimdValidation {
+    enabled_scopes: &enabled,
+    allow_localhost: false,
+  };
+  let limits = CimdLimits {
+    max_bytes: 5_120,
+    timeout: Duration::from_secs(1),
+    cache_min_secs: 60,
+    cache_max_secs: 900,
+  };
+  let store = store_for(&prefix);
+  for _ in 0..2 {
+    match resolve(&mut conn, &store, url, &validation, limits, &fetcher).await {
+      Err(CimdError::Backend(_)) => {}
+      Err(other) => {
+        return Err(TestError::Unexpected(format!(
+          "backend failure leaked as {other:?}"
+        )));
+      }
+      Ok(_) => {
+        return Err(TestError::Unexpected(
+          "backend failure resolved successfully".to_owned(),
+        ));
+      }
+    }
+    if redis::cmd("EXISTS")
+      .arg(invalid_cache_key(&prefix, url))
+      .query_async::<bool>(&mut conn)
+      .await
+      .map_err(|error| TestError::Unexpected(format!("invalid marker check: {error}")))?
+    {
+      return Err(TestError::Unexpected(
+        "backend failure must not write an invalid marker".to_owned(),
+      ));
     }
   }
   Ok(())
@@ -1173,6 +1244,29 @@ fn cimd_error_mapping_and_cache_ttl_bounds() -> TestResult {
         "cache {cache:?} must clamp to {expected}"
       )));
     }
+  }
+  Ok(())
+}
+
+/// Inverted cache bounds must not panic in the public `CimdLimits` API:
+/// they collapse to the maximum bound.
+#[test]
+fn cimd_inverted_cache_bounds_do_not_panic() -> TestResult {
+  let limits = CimdLimits {
+    max_bytes: 5_120,
+    timeout: Duration::from_secs(1),
+    cache_min_secs: 900,
+    cache_max_secs: 60,
+  };
+  let cache = CacheControl {
+    no_store: false,
+    no_cache: false,
+    max_age_secs: Some(300),
+  };
+  if effective_cache_ttl_secs(cache, limits) != 60 {
+    return Err(TestError::Unexpected(
+      "inverted bounds must clamp to max without panicking".to_owned(),
+    ));
   }
   Ok(())
 }

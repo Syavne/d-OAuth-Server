@@ -14,6 +14,8 @@
 //! - `oauth:{state}:refresh:<hash>` — refresh-token records and tombstones.
 //! - `oauth:{state}:grant:<id>` — grant-chain records.
 //! - `oauth:{state}:grant:<id>:tokens` — per-grant token-member sets.
+//! - `oauth:{state}:client_grants:<sha256(client_id)>` — per-client set of
+//!   grant ids, used by the client-scoped CIMD mismatch purge.
 //! - `oauth:{state}:session:<id>` — server-side login sessions.
 //! - `oauth:{state}:session:<id>:meta` — session sidecar: CSRF secret, bound
 //!   `request_id`, and post-logout client/URI (see `purge_subject`).
@@ -383,6 +385,20 @@ impl Store {
     format!("{}grant:{grant_id}:tokens", self.token_prefix)
   }
 
+  /// Per-client set of grant ids, keyed by a hash of the raw `client_id`.
+  ///
+  /// Every grant creation and token-member write adds the grant id here, so a
+  /// client-scoped purge revokes only this client's families instead of
+  /// scanning the global token keyspace.
+  #[must_use]
+  pub fn client_grants_key(&self, client_id: &str) -> String {
+    format!(
+      "{}client_grants:{}",
+      self.token_prefix,
+      sha256_hex(client_id.as_bytes())
+    )
+  }
+
   /// Server-side session record key.
   #[must_use]
   pub fn session_key(&self, session_id: &str) -> String {
@@ -506,6 +522,12 @@ impl Store {
   #[must_use]
   pub fn client_jwks_key(&self, uri_hash: &str) -> String {
     self.token_key("jwks", uri_hash)
+  }
+
+  /// Short negative cache key for a failed remote `jwks_uri` fetch.
+  #[must_use]
+  pub fn client_jwks_neg_key(&self, uri_hash: &str) -> String {
+    self.token_key("jwks_neg", uri_hash)
   }
 
   /// Rate-limit counter key for a hashed bucket (own `{rl}` keyspace).
@@ -746,24 +768,46 @@ pub(crate) static HSET_TTL: LazyLock<Script> = LazyLock::new(|| {
   )
 });
 
+/// Atomic grant-record write plus per-client grant-index registration.
+///
+/// KEYS: grant record, client-grant index set. ARGV: TTL ms, grant id, then
+/// the flattened record field/value pairs. The record and its client-index
+/// membership land together, so a client-scoped purge can never miss a live
+/// grant family; the index set TTL is armed or extended, never shortened.
+pub(crate) static SCRIPT_GRANT_CREATE: LazyLock<Script> = LazyLock::new(|| {
+  Script::new(
+    r"
+    redis.call('HSET', KEYS[1], unpack(ARGV, 3))
+    redis.call('PEXPIRE', KEYS[1], ARGV[1])
+    redis.call('SADD', KEYS[2], ARGV[2])
+    local index_pttl = redis.call('PTTL', KEYS[2])
+    if index_pttl < 0 or index_pttl < tonumber(ARGV[1]) then
+      redis.call('PEXPIRE', KEYS[2], ARGV[1])
+    end
+    return 1
+    ",
+  )
+});
+
 /// Atomic grant-member write: `HSET` the record fields, `PEXPIRE` the
-/// record, `SADD` the member into the grant set, then arm-or-extend the set
-/// TTL (never shorten), before the script returns. When the JWT flag is set,
-/// the `jwt:<jti-hash>` allowlist marker hash (`grant_id`/`client_id`/
-/// `subject`, TTL = access TTL) lands in the SAME script, after the `SADD`,
-/// so a marker can never exist without its membership and a late `SADD` can
-/// never follow a committed marker (marker-after-`SADD` is forbidden: the
-/// post-barrier drain re-read in `grants::revoke` catches a late `SADD` but
-/// not a late marker write).
+/// record, `SADD` the member into the grant set, register the grant id in the
+/// client-grant index, then arm-or-extend both sets' TTLs (never shorten).
+/// When the JWT flag is set, the `jwt:<jti-hash>` allowlist marker hash
+/// (`grant_id`/`client_id`/`subject`, TTL = access TTL) lands in the SAME
+/// script, after the `SADD`, so a marker can never exist without its
+/// membership and a late `SADD` can never follow a committed marker
+/// (marker-after-`SADD` is forbidden: the post-barrier drain re-read in
+/// `grants::revoke` catches a late `SADD` but not a late marker write).
 ///
 /// KEYS: record, grant token set, marker key (a same-slot dummy the caller
-/// passes when the flag is clear; the script never touches it then). ARGV:
-/// record TTL ms, member, JWT flag (`1` writes the marker), marker TTL ms,
-/// marker `grant_id`, marker `client_id`, marker `subject`, then the
-/// flattened record field/value pairs. The record, its index entry, and (for
-/// JWT) its marker land together, so a revoke drain cannot interleave
-/// between the record write and the index write and leave an orphan in
-/// either direction.
+/// passes when the flag is clear; the script never touches it then),
+/// client-grant index set. ARGV: record TTL ms, member, JWT flag (`1` writes
+/// the marker), marker TTL ms, marker `grant_id`, marker `client_id`, marker
+/// `subject`, record `grant_id`, then the flattened record field/value pairs.
+/// The record, its grant-index entry, its client-index entry, and (for JWT)
+/// its marker land together, so a revoke drain or client purge cannot
+/// interleave between the record write and the index writes and leave an
+/// orphan in either direction.
 ///
 /// Only the barriered fresh JWT path sets the flag
 /// ([`tokens::put_access_jwt`]); the rotation pre-mint pair
@@ -773,14 +817,21 @@ pub(crate) static HSET_TTL: LazyLock<Script> = LazyLock::new(|| {
 pub(crate) static SCRIPT_PUT_MEMBER: LazyLock<Script> = LazyLock::new(|| {
   Script::new(
     r"
-    if #ARGV > 7 then
-      redis.call('HSET', KEYS[1], unpack(ARGV, 8))
+    if #ARGV > 8 then
+      redis.call('HSET', KEYS[1], unpack(ARGV, 9))
       redis.call('PEXPIRE', KEYS[1], ARGV[1])
     end
     redis.call('SADD', KEYS[2], ARGV[2])
     local set_pttl = redis.call('PTTL', KEYS[2])
     if set_pttl < 0 or set_pttl < tonumber(ARGV[1]) then
       redis.call('PEXPIRE', KEYS[2], ARGV[1])
+    end
+    if ARGV[8] ~= '' then
+      redis.call('SADD', KEYS[4], ARGV[8])
+      local client_pttl = redis.call('PTTL', KEYS[4])
+      if client_pttl < 0 or client_pttl < tonumber(ARGV[1]) then
+        redis.call('PEXPIRE', KEYS[4], ARGV[1])
+      end
     end
     if ARGV[3] == '1' then
       redis.call('HSET', KEYS[3], 'grant_id', ARGV[5], 'client_id', ARGV[6], 'subject', ARGV[7])
@@ -867,10 +918,11 @@ pub(crate) static SCRIPT_DEVICE_POLL_CAS: LazyLock<Script> = LazyLock::new(|| {
 ///
 /// KEYS: old refresh, new refresh, new access, grant token set, request map,
 /// grant record, JWT marker key (a same-slot dummy when the flag is clear;
-/// the script never touches it then). ARGV: expected client, new-refresh
-/// JSON, new-refresh TTL ms, new-access JSON, new-access TTL ms, request id,
-/// grant id, new refresh member, new access member, tombstone TTL ms, map
-/// TTL ms, JWT flag (`1` writes the marker), marker TTL ms, marker subject.
+/// the script never touches it then), client-grant index set. ARGV: expected
+/// client, new-refresh JSON, new-refresh TTL ms, new-access JSON, new-access
+/// TTL ms, request id, grant id, new refresh member, new access member,
+/// tombstone TTL ms, map TTL ms, JWT flag (`1` writes the marker), marker TTL
+/// ms, marker subject.
 ///
 /// When the JWT flag is set, the `jwt:<jti-hash>` allowlist marker hash
 /// (`grant_id` from ARGV[7], `client_id` from ARGV[1], `subject` from
@@ -937,6 +989,11 @@ pub(crate) static SCRIPT_ROTATE_REFRESH: LazyLock<Script> = LazyLock::new(|| {
     if set_pttl < 0 or set_pttl < tonumber(ARGV[3]) then
       redis.call('PEXPIRE', KEYS[4], ARGV[3])
     end
+    redis.call('SADD', KEYS[8], ARGV[7])
+    local client_pttl = redis.call('PTTL', KEYS[8])
+    if client_pttl < 0 or client_pttl < tonumber(ARGV[3]) then
+      redis.call('PEXPIRE', KEYS[8], ARGV[3])
+    end
     if ARGV[12] == '1' then
       redis.call('HSET', KEYS[7], 'grant_id', ARGV[7], 'client_id', ARGV[1], 'subject', ARGV[14])
       redis.call('PEXPIRE', KEYS[7], ARGV[13])
@@ -956,9 +1013,11 @@ pub(crate) static SCRIPT_ROTATE_REFRESH: LazyLock<Script> = LazyLock::new(|| {
 });
 
 /// Grant cascade revoke: delete every member token key, every JWT allowlist
-/// marker, plus the grant set and record. Member keys are rebuilt from the key
-/// prefixes (same hash slot). KEYS: grant token set, grant record. ARGV:
-/// refresh prefix, access prefix, jwt marker prefix.
+/// marker, plus the grant set and record, and removes the grant id from the
+/// client-grant index. Member keys are rebuilt from the key prefixes (same
+/// hash slot). KEYS: grant token set, grant record, client-grant index set
+/// (a same-slot dummy when the grant record is absent). ARGV: refresh prefix,
+/// access prefix, jwt marker prefix, grant id.
 ///
 /// A JWT member is `jwt:<jti-hash>`: `ARGV[2] .. member` already deletes its
 /// `access:jwt:<jti-hash>` record, while the marker hash is
@@ -978,6 +1037,7 @@ pub(crate) static SCRIPT_GRANT_REVOKE: LazyLock<Script> = LazyLock::new(|| {
       end
     end
     redis.call('DEL', KEYS[1], KEYS[2])
+    redis.call('SREM', KEYS[3], ARGV[4])
     return deleted
     ",
   )

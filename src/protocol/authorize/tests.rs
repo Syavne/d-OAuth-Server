@@ -979,9 +979,8 @@ async fn shared_redis() -> TestResult<(RedisConn, String, String)> {
 }
 
 /// CIMD settings pointing at this test's cache prefix.
-fn cimd_settings(prefix: &str) -> super::CimdRequest<'_> {
+fn cimd_settings(_prefix: &str) -> super::CimdRequest {
   super::CimdRequest {
-    token_prefix: prefix,
     max_bytes: 5_120,
     timeout: Duration::from_secs(2),
     cache_min_secs: 60,

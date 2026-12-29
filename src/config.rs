@@ -27,6 +27,7 @@ use thiserror::Error;
 use crate::keys::KeyRing;
 
 mod build;
+pub(crate) use build::effective_cors_origins;
 pub mod db;
 mod jwt;
 pub mod policy;

@@ -49,7 +49,7 @@ impl Config {
     let failure_policy = FailurePolicy::from_raw(raw.failure_policy)?;
     validate_timeout_ladder(&database, &failure_policy)?;
     let ttl = TtlConfig::from_raw(raw.ttl)?;
-    if !raw.cors_allowed_origins.is_empty() && ttl.refresh > ttl.session {
+    if !effective_cors_origins(&raw.cors_allowed_origins).is_empty() && ttl.refresh > ttl.session {
       return Err(ConfigError::RefreshExceedsSession {
         refresh_secs: ttl.refresh.as_secs(),
         session_secs: ttl.session.as_secs(),
@@ -122,12 +122,22 @@ impl TlsConfig {
   }
 }
 
+/// Effective CORS origins after the same wildcard and header-value filtering
+/// used by [`crate::middleware::security_headers::cors_layer`].
+pub(crate) fn effective_cors_origins(allowed_origins: &[String]) -> Vec<axum::http::HeaderValue> {
+  allowed_origins
+    .iter()
+    .filter(|origin| origin.as_str() != "*")
+    .filter_map(|origin| axum::http::HeaderValue::from_str(origin).ok())
+    .collect()
+}
+
 fn parse_issuer(raw: Option<&str>) -> Result<String, ConfigError> {
   let issuer = raw
     .map(str::trim)
     .filter(|value| !value.is_empty())
     .ok_or(ConfigError::MissingIssuer)?;
-  if !issuer.starts_with("https://") || issuer.ends_with('/') {
+  if !issuer.starts_with("https://") {
     return Err(ConfigError::InsecureIssuer {
       issuer: issuer.to_owned(),
     });
@@ -138,7 +148,17 @@ fn parse_issuer(raw: Option<&str>) -> Result<String, ConfigError> {
       issuer: issuer.to_owned(),
     });
   }
-  if authority.contains(['/', '?', '#']) {
+  if let Some(index) = authority.find('/') {
+    if &authority[index..] == "/" && !authority.contains(['?', '#']) {
+      return Err(ConfigError::InsecureIssuer {
+        issuer: issuer.to_owned(),
+      });
+    }
+    return Err(ConfigError::IssuerHasPath {
+      issuer: issuer.to_owned(),
+    });
+  }
+  if authority.contains(['?', '#']) {
     return Err(ConfigError::IssuerHasPath {
       issuer: issuer.to_owned(),
     });

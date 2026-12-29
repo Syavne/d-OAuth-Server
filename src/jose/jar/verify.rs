@@ -36,6 +36,7 @@ pub(crate) fn verify_request_object(
   client: &Client,
   issuer: &str,
   jwt: &str,
+  jwks_doc: &Value,
 ) -> Result<serde_json::Map<String, Value>, AppError> {
   let header = decode_header(jwt)
     .map_err(|_| AppError::invalid_request_object("request object header is malformed"))?;
@@ -48,11 +49,8 @@ pub(crate) fn verify_request_object(
       "request object signing algorithm is not allowed",
     ));
   }
-  let set = client
-    .jwks
-    .as_ref()
-    .and_then(|jwks| serde_json::from_value::<JwkSet>(jwks.clone()).ok())
-    .ok_or_else(|| AppError::invalid_request_object("client has no usable verification keys"))?;
+  let set = serde_json::from_value::<JwkSet>(jwks_doc.clone())
+    .map_err(|_| AppError::invalid_request_object("client has no usable verification keys"))?;
   let candidates: Vec<&Jwk> = match header.kid {
     Some(ref kid) => set.find(kid).into_iter().collect(),
     None => set.keys.iter().collect(),
@@ -163,7 +161,7 @@ mod tests {
 
   fn assert_rejected_at_allowlist(jwt: &str, alg: &str) -> TestResult {
     let client = fixture();
-    match verify_request_object(&client, "https://issuer.example.test", jwt) {
+    match verify_request_object(&client, "https://issuer.example.test", jwt, &Value::Null) {
       Ok(_) => Err(TestError::Unexpected(format!(
         "{alg} request object was accepted"
       ))),

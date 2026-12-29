@@ -148,7 +148,7 @@ pub struct ConsentDeps<'a> {
   pub keys: &'a KeyRing,
   /// CIMD resolution settings; `None` keeps CIMD disabled, while a registered
   /// active row still wins when enabled (CIMD draft §3).
-  pub cimd: Option<CimdSettings<'a>>,
+  pub cimd: Option<CimdSettings>,
 }
 
 /// Whether `live` is a full authenticated session (never a pre-session or a
@@ -200,11 +200,17 @@ pub async fn load_consent_view(
   }))
 }
 
-/// Extract the host from an already-validated redirect URI.
+/// Extract the host from an already-validated redirect URI; for a
+/// non-hierarchical private-use scheme fall back to the scheme itself.
 fn redirect_host_of(uri: &str) -> String {
   reqwest::Url::parse(uri)
     .ok()
-    .and_then(|url| url.host_str().map(str::to_owned))
+    .and_then(|url| {
+      url
+        .host_str()
+        .map(str::to_owned)
+        .or_else(|| Some(url.scheme().to_owned()))
+    })
     .unwrap_or_default()
 }
 
@@ -507,7 +513,6 @@ pub async fn get_consent(
   let store = Store::from_config(&state.config.redis);
   let session_id = login::session_id_from_jar(&state.config, &jar);
   let cimd = state.config.cimd_enabled.then(|| CimdSettings {
-    token_prefix: &state.config.redis.token_key_prefix,
     max_bytes: state.config.cimd_max_bytes,
     timeout: state.config.cimd_fetch_timeout,
     allow_localhost: state.config.allow_localhost_redirect,
@@ -554,7 +559,6 @@ pub async fn post_consent(
   let store = Store::from_config(&state.config.redis);
   let session_id = login::session_id_from_jar(&state.config, &jar);
   let cimd = state.config.cimd_enabled.then(|| CimdSettings {
-    token_prefix: &state.config.redis.token_key_prefix,
     max_bytes: state.config.cimd_max_bytes,
     timeout: state.config.cimd_fetch_timeout,
     allow_localhost: state.config.allow_localhost_redirect,

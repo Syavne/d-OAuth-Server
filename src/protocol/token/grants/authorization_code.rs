@@ -67,7 +67,7 @@ pub struct CodeGrantState<'a> {
   pub jwt_signer: Option<JwtAccessSigner>,
   /// CIMD resolution settings for a registration-free fallback; `None` when
   /// `config.cimd_enabled` is off.
-  pub cimd: Option<cimd::CimdSettings<'a>>,
+  pub cimd: Option<cimd::CimdSettings>,
   /// Config `resource_indicators_enabled`: the presented `resource` set is
   /// validated against the catalog after authentication and before the code
   /// is consumed, so a bad value fails `invalid_target` without burning it.

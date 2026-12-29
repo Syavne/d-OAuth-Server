@@ -42,7 +42,8 @@ pub(crate) async fn resolve_uri(
     ));
   }
   let body = fetch_request_object(uri).await?;
-  let claims = verify_request_object(client, issuer, &body)?;
+  let jwks_doc = super::resolve_jar_jwks(conn, store, client).await?;
+  let claims = verify_request_object(client, issuer, &body, &jwks_doc)?;
   merge_claims(query, &claims, &client.client_id)
 }
 

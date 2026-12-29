@@ -380,43 +380,76 @@ async fn fetch_pinned_response(
 }
 
 /// Parse the RFC 9111 directives relevant to a shared response cache.
+///
+/// Every `Cache-Control` field line is processed (HTTP allows repeated field
+/// lines that are equivalent to one comma-joined value), quoted strings may
+/// contain commas, and any malformed freshness directive fails closed by
+/// disabling storage rather than falling back to the configured maximum.
 fn parse_cache_control(headers: &reqwest::header::HeaderMap) -> CacheControl {
   let mut cache = CacheControl::default();
-  let Some(raw) = headers
-    .get(reqwest::header::CACHE_CONTROL)
-    .and_then(|value| value.to_str().ok())
-  else {
-    return cache;
-  };
   let mut max_age = None;
   let mut s_maxage = None;
-  for directive in raw.split(',') {
-    let directive = directive.trim();
-    if directive.is_empty() {
+  let mut saw_header = false;
+  for value in headers.get_all(reqwest::header::CACHE_CONTROL) {
+    saw_header = true;
+    let Ok(raw) = value.to_str() else {
+      cache.no_store = true;
+      continue;
+    };
+    for directive in split_quoted_commas(raw) {
+      let directive = directive.trim();
+      if directive.is_empty() {
+        continue;
+      }
+      let (name, value) = match directive.split_once('=') {
+        Some((name, value)) => (name.trim(), Some(value.trim().trim_matches('"').to_owned())),
+        None => (directive, None),
+      };
+      match name.to_ascii_lowercase().as_str() {
+        "no-store" | "private" => cache.no_store = true,
+        "no-cache" => cache.no_cache = true,
+        "max-age" => match value.as_deref().and_then(|v| v.parse::<u64>().ok()) {
+          Some(parsed) => max_age = Some(parsed),
+          None => cache.no_store = true,
+        },
+        "s-maxage" => match value.as_deref().and_then(|v| v.parse::<u64>().ok()) {
+          Some(parsed) => s_maxage = Some(parsed),
+          None => cache.no_store = true,
+        },
+        _ => {}
+      }
+    }
+  }
+  if !saw_header {
+    return cache;
+  }
+  cache.max_age_secs = s_maxage.or(max_age);
+  cache
+}
+
+/// Split a `Cache-Control` field value on commas outside quoted strings.
+fn split_quoted_commas(raw: &str) -> Vec<&str> {
+  let mut out = Vec::new();
+  let mut start = 0;
+  let mut in_quotes = false;
+  let mut escaped = false;
+  for (index, ch) in raw.char_indices() {
+    if escaped {
+      escaped = false;
       continue;
     }
-    let (name, value) = match directive.split_once('=') {
-      Some((name, value)) => (name.trim(), Some(value.trim().trim_matches('"').to_owned())),
-      None => (directive, None),
-    };
-    match name.to_ascii_lowercase().as_str() {
-      "no-store" | "private" => cache.no_store = true,
-      "no-cache" => cache.no_cache = true,
-      "max-age" => {
-        if let Some(parsed) = value.as_deref().and_then(|v| v.parse::<u64>().ok()) {
-          max_age = Some(parsed);
-        }
-      }
-      "s-maxage" => {
-        if let Some(parsed) = value.as_deref().and_then(|v| v.parse::<u64>().ok()) {
-          s_maxage = Some(parsed);
-        }
+    match ch {
+      '\\' if in_quotes => escaped = true,
+      '"' => in_quotes = !in_quotes,
+      ',' if !in_quotes => {
+        out.push(&raw[start..index]);
+        start = index + ch.len_utf8();
       }
       _ => {}
     }
   }
-  cache.max_age_secs = s_maxage.or(max_age);
-  cache
+  out.push(&raw[start..]);
+  out
 }
 
 /// Fetch `raw` through the guard and parse the body as JSON.

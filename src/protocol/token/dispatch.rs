@@ -203,7 +203,7 @@ struct Dispatch<'a> {
   resources: &'a [String],
   /// CIMD resolution settings for a registration-free fallback; `None` when
   /// `config.cimd_enabled` is off.
-  cimd: Option<crate::protocol::cimd::CimdSettings<'a>>,
+  cimd: Option<crate::protocol::cimd::CimdSettings>,
   /// Current time as seconds since the Unix epoch.
   now_unix: i64,
 }
@@ -502,7 +502,6 @@ pub async fn handler(
       .config
       .cimd_enabled
       .then(|| crate::protocol::cimd::CimdSettings {
-        token_prefix: &state.config.redis.token_key_prefix,
         max_bytes: state.config.cimd_max_bytes,
         timeout: state.config.cimd_fetch_timeout,
         allow_localhost: state.config.allow_localhost_redirect,

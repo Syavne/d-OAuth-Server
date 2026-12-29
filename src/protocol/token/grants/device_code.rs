@@ -72,7 +72,7 @@ pub struct PollState<'a> {
   pub jwt_signer: Option<crate::jose::jwt_access::JwtAccessSigner>,
   /// CIMD resolution settings for a registration-free fallback; `None` when
   /// `config.cimd_enabled` is off.
-  pub cimd: Option<crate::protocol::cimd::CimdSettings<'a>>,
+  pub cimd: Option<crate::protocol::cimd::CimdSettings>,
   /// Config `resource_indicators_enabled`: the presented `resource` set is
   /// catalog-validated after authentication and before any device state is
   /// read, so a bad value fails `invalid_target` without touching the grant.

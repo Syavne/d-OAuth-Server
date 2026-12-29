@@ -146,7 +146,7 @@ pub struct AuthContext<'a> {
   /// CIMD resolution settings for a registration-free fallback; `None` when
   /// `config.cimd_enabled` is off, so an `https://` `client_id` with no
   /// registered row keeps the existing unknown-client behavior.
-  pub cimd: Option<cimd::CimdSettings<'a>>,
+  pub cimd: Option<cimd::CimdSettings>,
 }
 
 /// Authenticate a token-request client.
@@ -255,7 +255,7 @@ fn invalid_client_for(used_basic: bool) -> AppError {
 /// `invalid_client` (CIMD -03 §6.1).
 async fn lookup_client(
   stores: &mut AuthStores<'_>,
-  cimd: Option<cimd::CimdSettings<'_>>,
+  cimd: Option<cimd::CimdSettings>,
   client_id: &str,
   used_basic: bool,
 ) -> Result<Client, AppError> {

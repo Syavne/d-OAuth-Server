@@ -167,10 +167,12 @@ A document is accepted only when all of these hold:
   `keys` array or a guarded `jwks_uri`; both present or neither present is
   terminal. The `jwks_uri` must be absolute `https` and is fetched only through
   the SSRF guard (`Accept: application/json`, no redirects, pinned addresses,
-  size and time caps) and cached for five minutes under
-  `{state}jwks:<sha256(uri)>`; any fetch or parse failure fails closed as
-  `invalid_client`. An inline `jwks` on a `none` document is ignored: that
-  client does not authenticate with a key.
+  size and time caps), cached for five minutes under
+  `{state}jwks:<sha256(uri)>`, and shared by assertion authentication and JAR
+  verification; a failed fetch is negatively cached for 30 seconds. Any fetch
+  or parse failure fails closed as `invalid_client` (or
+  `invalid_request_object` for JAR). An inline `jwks` on a `none` document is
+  ignored: that client does not authenticate with a key.
 - `redirect_uris` must be a non-empty array. Each entry is an absolute
   `http`/`https` URI with a non-empty host and no userinfo, query, or fragment,
   and no entry may contain `*`. Plaintext `http` is accepted only for an RFC
@@ -203,8 +205,8 @@ mismatch, unsupported auth/grant/response type, bad redirect set, bad
 `jwks_uri`, unknown scope) is `invalid_client`. At `/token` and `/par` these
 are direct errors; at `/authorize` the AS renders a no-redirect HTML error page
 with the same status. A Redis or Postgres outage is a fail-closed `503`. A
-terminal `client_id` mismatch purges the URL's outstanding grant families and
-standalone refresh tokens fail-closed before returning the error.
+terminal `client_id` mismatch purges the URL's outstanding grant families via
+the per-client grant index fail-closed before returning the error.
 
 Resolution and the synthetic principal:
 

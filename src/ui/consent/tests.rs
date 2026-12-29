@@ -108,7 +108,6 @@ fn cimd_deps_of(h: &mut Harness) -> ConsentDeps<'_> {
     store: &h.store,
     keys: &h.keys,
     cimd: Some(CimdSettings {
-      token_prefix: &h.token_prefix,
       max_bytes: 5_120,
       timeout: Duration::from_secs(2),
       allow_localhost: false,
@@ -661,6 +660,7 @@ fn redirect_host_extraction_and_loopback_detection() -> TestResult {
     ("http://127.0.0.1:8080/cb", "127.0.0.1", true),
     ("http://localhost:3000/cb", "localhost", true),
     ("http://[::1]:3000/cb", "[::1]", true),
+    ("com.example.app:/cb", "com.example.app", false),
   ];
   for (uri, expected_host, expected_loopback) in cases {
     let host = redirect_host_of(uri);

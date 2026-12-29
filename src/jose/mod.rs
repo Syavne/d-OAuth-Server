@@ -12,4 +12,5 @@
 pub mod dpop;
 pub mod jar;
 pub mod jwk;
+pub(crate) mod jwks;
 pub mod jwt_access;

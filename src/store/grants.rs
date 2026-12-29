@@ -7,7 +7,7 @@ use std::{collections::HashMap, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
-use super::{SCRIPT_GRANT_REVOKE, Store, StoreError, hset_record, retry_op};
+use super::{SCRIPT_GRANT_CREATE, SCRIPT_GRANT_REVOKE, Store, StoreError, retry_op};
 use crate::state::RedisConn;
 
 /// A grant-chain record: the durable link between rotated token families.
@@ -57,11 +57,21 @@ pub async fn create(
   ttl: Duration,
 ) -> Result<(), StoreError> {
   let key = store.grant_key(&record.grant_id);
+  let client_index_key = store.client_grants_key(&record.client_id);
   let pairs = record.to_pairs();
+  let ttl_ms = ttl.as_millis() as u64;
   retry_op!(conn, store.retry_budget(), async {
-    hset_record(conn, &key, &pairs, ttl)
-      .await
-      .map_err(grants_redis)
+    let mut invocation = SCRIPT_GRANT_CREATE.prepare_invoke();
+    invocation
+      .key(&key)
+      .key(&client_index_key)
+      .arg(ttl_ms)
+      .arg(&record.grant_id);
+    for (field, value) in &pairs {
+      invocation.arg(field).arg(value);
+    }
+    let _: i64 = invocation.invoke_async(conn).await?;
+    Ok(())
   })
   .map_err(StoreError::Redis)
 }
@@ -140,6 +150,13 @@ pub(crate) async fn revoke_with_passes(
 ) -> Result<u64, StoreError> {
   let set_key = store.grant_tokens_key(grant_id);
   let grant_key = store.grant_key(grant_id);
+  let client_index_key = match super::hget_record(conn, &grant_key).await? {
+    Some(fields) => fields.get("client_id").map_or_else(
+      || store.client_grants_key(""),
+      |client_id| store.client_grants_key(client_id),
+    ),
+    None => store.client_grants_key(""),
+  };
   let refresh_prefix = store.refresh_key_prefix();
   let access_prefix = store.access_key_prefix();
   let jwt_prefix = store.jwt_key_prefix();
@@ -147,11 +164,15 @@ pub(crate) async fn revoke_with_passes(
   let mut drained = false;
   for _ in 0..max_passes {
     let mut invocation = SCRIPT_GRANT_REVOKE.prepare_invoke();
-    invocation.key(set_key.as_str()).key(grant_key.as_str());
+    invocation
+      .key(set_key.as_str())
+      .key(grant_key.as_str())
+      .key(client_index_key.as_str());
     invocation
       .arg(refresh_prefix.as_str())
       .arg(access_prefix.as_str())
-      .arg(jwt_prefix.as_str());
+      .arg(jwt_prefix.as_str())
+      .arg(grant_id);
     let deleted: u64 = invocation
       .invoke_async(conn)
       .await

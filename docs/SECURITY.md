@@ -348,7 +348,9 @@ Fetch boundary:
   or `jwks_uri`, unknown scope) is `invalid_client` and never redirects from
   `/authorize`. A Redis or Postgres outage is a fail-closed `503`.
 - A terminal `client_id` mismatch purges the URL's outstanding grant families
-  and standalone refresh tokens fail-closed before returning the error.
+  through the per-client grant index (`client_grants:<sha256>`) fail-closed
+  before returning the error; the purge is client-scoped and never scans the
+  global token keyspace on this externally triggerable path.
 
 Threat notes:
 
@@ -377,12 +379,13 @@ Threat notes:
 - **`jwks` or `jwks_uri`.** A CIMD `private_key_jwt` client must carry exactly
   one key source: an inline `jwks` or a `jwks_uri` fetched only through the
   same SSRF guard (https only, no redirects, pinned addresses, size/time caps,
-  `Accept: application/json`). The remote key set is cached for five minutes
-  under `{state}jwks:<sha256(uri)>` so the auth path never adds an unbounded
-  fetch per request; a fetch or parse failure fails closed as
-  `invalid_client`. Informative URIs (`client_uri`, `logo_uri`, `policy_uri`,
-  `tos_uri`) are neither fetched nor displayed, and no same-origin rule is
-  imposed on them.
+  `Accept: application/json`) and shared by assertion authentication and JAR
+  request-object verification. The remote key set is cached for five minutes
+  under `{state}jwks:<sha256(uri)>` and a failed fetch is negatively cached for
+  30 seconds under `{state}jwks_neg:<sha256(uri)>`; a fetch or parse failure
+  fails closed as `invalid_client` (or `invalid_request_object` for JAR).
+  Informative URIs (`client_uri`, `logo_uri`, `policy_uri`, `tos_uri`) are
+  neither fetched nor displayed, and no same-origin rule is imposed on them.
 - **No shared secret or mTLS.** Only `none` and `private_key_jwt` are accepted.
   A remote document cannot hold a shared secret or attest a client certificate,
   and CIMD §4.1 defines these clients as unable to do so. `private_key_jwt` is

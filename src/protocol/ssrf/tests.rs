@@ -455,6 +455,52 @@ fn ssrf_parses_cache_control_directives() -> TestResult {
   Ok(())
 }
 
+/// Repeated `Cache-Control` field lines are combined, quoted commas are not
+/// split into directives, and a malformed freshness value fails closed.
+#[test]
+fn ssrf_cache_control_combines_fields_and_fails_closed_on_malformed() -> TestResult {
+  let mut headers = reqwest::header::HeaderMap::new();
+  headers.append(
+    reqwest::header::CACHE_CONTROL,
+    reqwest::header::HeaderValue::from_static("public, max-age=600"),
+  );
+  headers.append(
+    reqwest::header::CACHE_CONTROL,
+    reqwest::header::HeaderValue::from_static("no-store"),
+  );
+  let cache = parse_cache_control(&headers);
+  if !cache.no_store {
+    return Err(TestError::Unexpected(
+      "a later Cache-Control field line must contribute directives".to_owned(),
+    ));
+  }
+
+  let mut quoted = reqwest::header::HeaderMap::new();
+  quoted.insert(
+    reqwest::header::CACHE_CONTROL,
+    reqwest::header::HeaderValue::from_static("foo=\"bar, max-age=999\", max-age=30"),
+  );
+  let cache = parse_cache_control(&quoted);
+  if cache.max_age_secs != Some(30) {
+    return Err(TestError::Unexpected(format!(
+      "quoted comma was parsed as a directive: {cache:?}"
+    )));
+  }
+
+  let mut malformed = reqwest::header::HeaderMap::new();
+  malformed.insert(
+    reqwest::header::CACHE_CONTROL,
+    reqwest::header::HeaderValue::from_static("max-age=not-a-number"),
+  );
+  let cache = parse_cache_control(&malformed);
+  if !cache.no_store || cache.max_age_secs.is_some() {
+    return Err(TestError::Unexpected(format!(
+      "malformed max-age must fail closed: {cache:?}"
+    )));
+  }
+  Ok(())
+}
+
 /// The JSON guarded fetch sends `Accept: application/json` and surfaces the
 /// response's cache directives.
 #[tokio::test]
