@@ -5,20 +5,11 @@ The threat model and token design live in the separate
 [threat-model guide](docs/SECURITY.md); this file is only the reporting
 process.
 
-> [!IMPORTANT]
-> Placeholder contact — not yet configured.
-> No reporting address exists in the repo yet (checked README and docs;
-> only `example.com` operational placeholders were found). Replace
-> `REPLACE-ME--security-contact@example.invalid` below with Efren's
-> preferred contact before publishing. `.invalid` never resolves, so the
-> placeholder cannot receive mail.
-
 ## Reporting contact
 
-- Email: `REPLACE-ME--security-contact@example.invalid`
-  (**placeholder — see the note above**).
-- Alternative: open a private security advisory on the repository instead
-  of a public issue.
+- Preferred: open a private security advisory on the repository (GitHub
+  Security tab → Report a vulnerability) instead of a public issue.
+- Email: `efren@syavne.net`.
 
 ## Scope
 
@@ -54,7 +45,7 @@ needed to demonstrate the issue.
 ## security.txt
 
 A template for operators lives at
-[`.well-known/security.txt`](.well-known/security.txt) (same placeholder
-contact). If you deploy this server at an origin, serve that file's content
-at `<origin>/.well-known/security.txt` and replace the placeholders with
-your deployment's contact and canonical policy URL first.
+[`.well-known/security.txt`](.well-known/security.txt) (the project contact
+is filled in). If you deploy this server at an origin, serve that file's
+content at `<origin>/.well-known/security.txt` and replace the contact and
+canonical policy URL with your deployment's own values first.

@@ -8,6 +8,12 @@ While the version stays below `1.0.0`, a minor bump may carry a breaking change.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-29
+
+The first release. This is an OAuth 2.1-only authorization server, not a
+backwards-compatible OAuth 2.0 server. The deltas are deliberate: see
+[OAUTH.md](OAUTH.md) for the exact differences.
+
 ### Added
 
 - Client ID metadata documents (CIMD `-03`): with `cimd_enabled` on, an
@@ -136,6 +142,50 @@ While the version stays below `1.0.0`, a minor bump may carry a breaking change.
   explicit `token_pepper_previous_key_id` lets a rotated pepper keep verifying
   hashes issued under the old one, so rotation no longer invalidates live
   opaque tokens.
+- Authorization-code grant with mandatory PKCE `S256`; `plain` and missing
+  challenges are rejected. Implicit and resource-owner-password grants do not
+  exist.
+- Refresh-token grant with rotation, tombstones, and reuse detection. Rotation
+  is idempotent under a deterministic `rotation_request_id`, so a retried
+  request returns the same tokens instead of double-rotating.
+- `client_credentials`, device-code (RFC 8628, with the user-facing `/device`
+  page), and policy-gated token-exchange (RFC 8693) grants.
+- Opaque access and refresh tokens: 256 bits of CSPRNG output, base64url
+  encoded, stored only as a keyed HMAC-SHA256 hash under a versioned pepper.
+  No raw token ever reaches Postgres, Redis, a log, or an error body.
+- Dynamic client registration (RFC 7591) and management (RFC 7592), protected
+  by a one-time initial-access token; open registration is off by default.
+  Registration access tokens are hashed in Postgres so client management
+  survives a Redis loss.
+- Sender-constrained tokens: DPoP (RFC 9449) and mTLS (RFC 8705), plus PAR
+  (RFC 9126) and JAR (RFC 9101). `private_key_jwt` is client authentication
+  only and is never treated as a sender constraint.
+- Introspection (RFC 7662) and revocation (RFC 7009), including grant-chain
+  cascade revocation.
+- RFC 8414 authorization-server metadata with `scopes_supported` served from
+  the enabled `scopes` table. The document carries no `jwks_uri`: the server
+  signs no artifact of its own.
+- Resource-owner login with Argon2id, TOTP (RFC 6238, plus recovery codes and
+  a used-code replay cache), server-side Redis sessions, and server-rendered
+  login/consent pages with CSP and CSRF protection.
+- Runtime-managed scope catalog and redirect-URI catalog. Scope reduction is
+  enforced as `requested ∩ client-registered ∩ user-entitled ∩ enabled`.
+- Operator CLI for every administrative action: `migrate`, `serve`, `user`,
+  `scope`, `redirect-uri`, `client`, `config sync`, `config check`,
+  `admin bootstrap`, `initial-access-token issue`, `keygen`, and `healthcheck`.
+  There is no HTTP admin API and no default credential.
+- Admin bootstrap that creates exactly one admin under an advisory lock in a
+  single transaction, with a forced password change and TOTP enrollment before
+  the account gains authority.
+- Fail-closed dependency handling: a Postgres or Redis outage returns
+  `503 temporarily_unavailable` with `Retry-After` on security paths, never a
+  fail-open success and never a `500` or panic.
+- A minimal multi-arch container image (static musl, non-root UID 65532, no
+  shell) and a `healthcheck` subcommand that probes the plaintext health
+  listener without a shell or curl.
+- Redis topologies from day one: single node, Sentinel (with hand-built master
+  re-resolution), and Cluster (with native slot refresh). Multi-key atomic
+  operations stay on one hash slot through the `{state}` hash tag.
 
 ### Changed
 
@@ -317,6 +367,16 @@ While the version stays below `1.0.0`, a minor bump may carry a breaking change.
   so a cross-site POST cannot sign the user out; `GET /logout` is read-only
   (confirm page, no `Set-Cookie`) and the clearing cookie mirrors every
   attribute of the session cookie.
+- `#![forbid(unsafe_code)]` across the crate; `unwrap`, `expect`, and `panic`
+  are denied by lint in request paths.
+- Opaque hash-at-rest token storage with a versioned key ring for the token
+  pepper and the TOTP encryption key.
+- Rate limiting per IP and per client, with counters in a keyspace separated
+  from token state so counters can never evict tokens.
+- Security headers: CSP with `frame-ancestors 'none'`, `X-Content-Type-Options`,
+  `Referrer-Policy`, and HSTS on the TLS listener.
+- No wildcard CORS. Browser public clients require an explicit origin
+  allowlist.
 
 ### Fixed
 
@@ -397,71 +457,5 @@ While the version stays below `1.0.0`, a minor bump may carry a breaking change.
   callers stay fail-closed (a `Replay` hit discards its orphan pre-mint and
   rejects with `invalid_grant`).
 
-## [0.1.0] - 2026-10-03
-
-The first release. This is an OAuth 2.1-only authorization server, not a
-backwards-compatible OAuth 2.0 server. The deltas are deliberate: see
-[OAUTH.md](OAUTH.md) for the exact differences.
-
-### Added
-
-- Authorization-code grant with mandatory PKCE `S256`; `plain` and missing
-  challenges are rejected. Implicit and resource-owner-password grants do not
-  exist.
-- Refresh-token grant with rotation, tombstones, and reuse detection. Rotation
-  is idempotent under a deterministic `rotation_request_id`, so a retried
-  request returns the same tokens instead of double-rotating.
-- `client_credentials`, device-code (RFC 8628, with the user-facing `/device`
-  page), and policy-gated token-exchange (RFC 8693) grants.
-- Opaque access and refresh tokens: 256 bits of CSPRNG output, base64url
-  encoded, stored only as a keyed HMAC-SHA256 hash under a versioned pepper.
-  No raw token ever reaches Postgres, Redis, a log, or an error body.
-- Dynamic client registration (RFC 7591) and management (RFC 7592), protected
-  by a one-time initial-access token; open registration is off by default.
-  Registration access tokens are hashed in Postgres so client management
-  survives a Redis loss.
-- Sender-constrained tokens: DPoP (RFC 9449) and mTLS (RFC 8705), plus PAR
-  (RFC 9126) and JAR (RFC 9101). `private_key_jwt` is client authentication
-  only and is never treated as a sender constraint.
-- Introspection (RFC 7662) and revocation (RFC 7009), including grant-chain
-  cascade revocation.
-- RFC 8414 authorization-server metadata with `scopes_supported` served from
-  the enabled `scopes` table. The document carries no `jwks_uri`: the server
-  signs no artifact of its own.
-- Resource-owner login with Argon2id, TOTP (RFC 6238, plus recovery codes and
-  a used-code replay cache), server-side Redis sessions, and server-rendered
-  login/consent pages with CSP and CSRF protection.
-- Runtime-managed scope catalog and redirect-URI catalog. Scope reduction is
-  enforced as `requested ∩ client-registered ∩ user-entitled ∩ enabled`.
-- Operator CLI for every administrative action: `migrate`, `serve`, `user`,
-  `scope`, `redirect-uri`, `client`, `config sync`, `config check`,
-  `admin bootstrap`, `initial-access-token issue`, `keygen`, and `healthcheck`.
-  There is no HTTP admin API and no default credential.
-- Admin bootstrap that creates exactly one admin under an advisory lock in a
-  single transaction, with a forced password change and TOTP enrollment before
-  the account gains authority.
-- Fail-closed dependency handling: a Postgres or Redis outage returns
-  `503 temporarily_unavailable` with `Retry-After` on security paths, never a
-  fail-open success and never a `500` or panic.
-- A minimal multi-arch container image (static musl, non-root UID 65532, no
-  shell) and a `healthcheck` subcommand that probes the plaintext health
-  listener without a shell or curl.
-- Redis topologies from day one: single node, Sentinel (with hand-built master
-  re-resolution), and Cluster (with native slot refresh). Multi-key atomic
-  operations stay on one hash slot through the `{state}` hash tag.
-
-### Security
-
-- `#![forbid(unsafe_code)]` across the crate; `unwrap`, `expect`, and `panic`
-  are denied by lint in request paths.
-- Opaque hash-at-rest token storage with a versioned key ring for the token
-  pepper and the TOTP encryption key.
-- Rate limiting per IP and per client, with counters in a keyspace separated
-  from token state so counters can never evict tokens.
-- Security headers: CSP with `frame-ancestors 'none'`, `X-Content-Type-Options`,
-  `Referrer-Policy`, and HSTS on the TLS listener.
-- No wildcard CORS. Browser public clients require an explicit origin
-  allowlist.
-
-[Unreleased]: https://example.invalid/d-oauth/compare/v0.1.0...HEAD
-[0.1.0]: https://example.invalid/d-oauth/releases/tag/v0.1.0
+[Unreleased]: https://github.com/Syavne/d-OAuth-Server/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/Syavne/d-OAuth-Server/releases/tag/v0.1.0
