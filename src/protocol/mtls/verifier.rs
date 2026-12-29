@@ -118,7 +118,7 @@ pub fn pki_verifier_from_file(path: &Path) -> Result<Arc<dyn ClientCertVerifier>
 }
 
 /// Explicit TLS floor for the public listener: TLS 1.2 minimum, per
-/// draft-ietf-oauth-v2-1-16 §1.5 and §7.14.
+/// draft-ietf-oauth-v2-1-18 §1.5 and §7.14.
 ///
 /// Pinned explicitly instead of relying on rustls defaults, so a future
 /// default change cannot silently re-enable an older protocol version.

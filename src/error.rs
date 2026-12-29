@@ -590,7 +590,7 @@ mod tests {
     (status, headers, body)
   }
 
-  /// Every error body forbids caching (RFC 6749 §5.1, draft-16 §3.2.3).
+  /// Every error body forbids caching (RFC 6749 §5.1, draft-18 §3.2.3).
   #[tokio::test]
   async fn error_responses_are_not_cacheable() {
     let (_, headers, _) = render(AppError::invalid_request("nope")).await;

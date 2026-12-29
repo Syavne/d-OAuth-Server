@@ -1,7 +1,8 @@
 # TODO: OAuth 2.1 and MCP conformance backlog
 
-Open work only, from the specification audit of 2026-11-23 and the follow-up
-audit of 2026-12-01. Everything the server already does — the specification
+Open work only, from the specification audit of 2026-11-23, the follow-up
+audit of 2026-12-01, and the OAuth 2.1 `-18` / MCP 2026-07-28 re-check of
+2026-12-29. Everything the server already does — the specification
 baseline, the OAuth 2.1 core and optional-extension matrices, the MCP
 requirement mapping, and the drafts under watch — lives in
 [CONFORMANCE.md](CONFORMANCE.md). That file is the only place a support claim
@@ -33,7 +34,8 @@ Status: open
 Row: `C-16`
 
 RFC 10070 (published November 2026) updates RFCs 7521, 7522, 7523, and 9126
-for audience-injection attacks. For client authentication the `aud` claim
+for audience-injection attacks. OAuth 2.1 `draft-ietf-oauth-v2-1-18` now cites
+RFC 10070 normatively in §1.3 and §2.4. For client authentication the `aud` claim
 "MUST use the issuer identifier of the authorization server as its sole
 value"; the AS "MUST reject any JWT that does not contain its issuer
 identifier as its sole audience value", and the token endpoint URL MUST NOT be
@@ -80,7 +82,8 @@ RFC 10070 says client authentication JWTs SHOULD use
 `typ: client-authentication+jwt`, and servers are NOT RECOMMENDED to reject
 JWTs that lack an explicit type (that would break clients that already meet
 the tightened audience rule). Requiring exactly `"JWT"` rejects both the new
-recommended type and untyped assertions.
+recommended type and untyped assertions. OAuth 2.1 `draft-ietf-oauth-v2-1-18`
+§2.4 cites RFC 10070 for this guidance.
 
 Evidence: `src/protocol/client_auth/assertion.rs` rejects any header where
 `typ != Some("JWT")`.
@@ -212,11 +215,49 @@ the metadata `resource` equality in RFC 9728 section 3.3 is unchanged.
       [RS-CONTRACT.md](RS-CONTRACT.md) (currently exact match). No AS code
       change is implied.
 
+### TODO-17: cap and reject oversized `state` and `code` values
+
+Status: open
+
+Row: `C-30`
+
+OAuth 2.1 `draft-ietf-oauth-v2-1-18` §1.7.1 requires implementations not to
+assume received values fit a particular length and recommends documenting
+their own limits and accounting for redirect/request-line limits. The server
+caps form pairs, resource values, and scopes, but has no asserted length cap for
+`state` or `code`; an oversized `state` is stored in pending authorization
+state and echoed on redirects, and the `code` parameter at redemption is read
+without a length bound.
+
+Evidence: `src/protocol/params.rs::MAX_FORM_PAIRS`,
+`src/protocol/params.rs::MAX_RESOURCE_VALUES`,
+`src/protocol/scope.rs::MAX_SCOPE_COUNT`, `MAX_SCOPE_TOTAL_LEN`,
+`MAX_SCOPE_NAME_LEN`; `src/protocol/authorize.rs::ValidatedRequest` and
+`error_redirect` carry and echo `state`;
+`src/protocol/token/grants/authorization_code.rs::redeem_code` reads `code`.
+
+Change:
+
+- [ ] Define documented caps for `state` and `code` that keep redirects within
+      the 8000-octet request-line guidance.
+- [ ] Enforce the `state` cap at the authorize/PAR/JAR boundaries and the `code`
+      cap at redemption, failing closed with `invalid_request` without
+      reflecting the value (direct error page before redirect validation, error
+      redirect after).
+- [ ] Document the limits in [OAUTH.md](OAUTH.md) and [CHANGELOG.md](CHANGELOG.md).
+
+Acceptance:
+
+- [ ] Unit/request tests accept at-limit values and reject over-limit `state`
+      and `code` with `invalid_request`.
+- [ ] `cargo nextest run -E 'test(params)'`, then the scoped authorization/token
+      tests.
+
 ## Already conformant, and what to keep true
 
 That list is now the status matrices in
-[CONFORMANCE.md](CONFORMANCE.md): the OAuth 2.1 core rows (`C-01` … `C-35`), the
-extension rows (`X-01` … `X-19`), and the MCP rows (`M-01` … `M-10`). A row at
+[CONFORMANCE.md](CONFORMANCE.md): the OAuth 2.1 core rows (`C-01` … `C-38`), the
+extension rows (`X-01` … `X-19`), and the MCP rows (`M-01` … `M-12`). A row at
 `enforced` is a "do not regress" claim with named evidence; a row at `deviation`
 is a recorded deliberate choice. Any change that touches one of those rows must
 keep its claim true or change the row in the same commit.

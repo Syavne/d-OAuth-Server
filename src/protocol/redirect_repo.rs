@@ -45,7 +45,7 @@ pub enum RedirectDecision {
 /// registrations could apply.
 ///
 /// A requested or registered URI whose private-use scheme lacks reverse-DNS
-/// dot notation (draft-ietf-oauth-v2-1-16 §2.3.1, SHOULD-level) never
+/// dot notation (draft-ietf-oauth-v2-1-18 §2.3.1, SHOULD-level) never
 /// matches: the request is rejected without redirecting the user agent.
 ///
 /// `allow_localhost` maps to config `allow_localhost_redirect`: when true the
@@ -203,7 +203,7 @@ fn is_https(scheme: &str) -> bool {
   scheme.eq_ignore_ascii_case("https")
 }
 
-/// Whether `uri` satisfies the draft-ietf-oauth-v2-1-16 §2.3.1 SHOULD-level
+/// Whether `uri` satisfies the draft-ietf-oauth-v2-1-18 §2.3.1 SHOULD-level
 /// reverse-DNS rule for private-use URI schemes: any scheme other than
 /// `http`/`https` must contain a `.` (for example `com.example.app:/` is
 /// acceptable while `myapp:/` is not). `http`/`https` URIs — including the

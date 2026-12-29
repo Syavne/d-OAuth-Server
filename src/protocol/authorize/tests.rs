@@ -791,7 +791,7 @@ async fn authorize_post_logout_outage_redirects() -> TestResult {
     Err(other) => Err(format!("expected a redirect, got {}", other.code()).into()),
   }
 }
-/// draft-ietf-oauth-v2-1-16 §4.1.2.1 and §7.15.1.
+/// draft-ietf-oauth-v2-1-18 §4.1.2.1 and §7.15.1.
 #[tokio::test]
 async fn authorize_error_iss() -> TestResult {
   let (_db, pool) = migrated_pool().await?;
@@ -855,7 +855,7 @@ async fn authorize_error_iss() -> TestResult {
 }
 /// A missing `response_type` redirects with `invalid_request` (+ `state`):
 /// `client_id` and `redirect_uri` are already validated here, so per
-/// draft-ietf-oauth-v2-1-16 §4.1.1 and §4.1.2.1 the error rides the redirect.
+/// draft-ietf-oauth-v2-1-18 §4.1.1 and §4.1.2.1 the error rides the redirect.
 #[tokio::test]
 async fn authorize_validate_missing_response_type_redirects() -> TestResult {
   let (_db, pool) = migrated_pool().await?;

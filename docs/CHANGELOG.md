@@ -139,6 +139,20 @@ While the version stays below `1.0.0`, a minor bump may carry a breaking change.
 
 ### Changed
 
+- Conformance record updated to OAuth 2.1 `draft-ietf-oauth-v2-1-18`
+  (2026-12-11) and the 2026-07-28 MCP re-check: the baseline is pinned to
+  `-18`, draft citations in guides and source comments are aligned, and the
+  `-18` deltas already met by the server are recorded as `C-36` (`token68`
+  access tokens), `C-37` (HTTPS-only protocol URLs except loopback redirects),
+  and `C-38` (explicit refresh-token issuance decision). `C-25` now names the
+  authorization-endpoint `invalid_client` code, `TODO-17` tracks the remaining
+  `state`/`code` value-size gap (`C-30`), and two MCP deviations are recorded:
+  `M-11` (private-use native redirect schemes beyond MCP's localhost/HTTPS
+  limit) and `M-12` (exact-match resource catalog rejects uppercase scheme/host
+  where MCP has a robustness SHOULD). MCP 2026-07-28 deprecates dynamic client
+  registration; the MCP runbook marks DCR as a gated fallback behind CIMD and
+  records the client preference order.
+
 - The Rust toolchain is pinned to an exact version (`1.100.0`) instead of
   `stable`, and the pin now carries `llvm-tools-preview` so the coverage job's
   instrumented build resolves inside the pinned toolchain. A `stable` release
@@ -308,7 +322,7 @@ While the version stays below `1.0.0`, a minor bump may carry a breaking change.
   consent pages, token bodies, request handles, and errors are never cached by
   a browser, the back/forward cache, or an intermediary. Token-endpoint error
   responses now carry `no-store`, closing a documented gap against
-  draft-ietf-oauth-v2-1-16 §3.2.3.
+  draft-ietf-oauth-v2-1-18 §3.2.3.
 - `GET /login?request_id=…` rebinds an already-authenticated session to the
   fresh authorization request instead of redirecting on the session's stale
   pending binding.
@@ -333,13 +347,13 @@ While the version stays below `1.0.0`, a minor bump may carry a breaking change.
   record intact instead of burning the victim's value.
 - The token endpoint accepts a missing or empty `redirect_uri` on
   `grant_type=authorization_code` and skips the binding check
-  (draft-ietf-oauth-v2-1-16 §4.1.3, §10.2); a supplied value must still match
+  (draft-ietf-oauth-v2-1-18 §4.1.3, §10.2); a supplied value must still match
   exactly or redemption fails `invalid_grant`.
 - A private-use redirect-URI scheme must contain reverse-DNS dot notation
-  (draft-ietf-oauth-v2-1-16 §2.3.1): `com.example.app:/` is accepted and
+  (draft-ietf-oauth-v2-1-18 §2.3.1): `com.example.app:/` is accepted and
   `myapp:/` is rejected with `invalid_redirect_uri` on DCR and `invalid input`
   on the CLI; `https` and the RFC 8252 loopback exception are unchanged.
-- Refresh rotation splits the scope (draft-ietf-oauth-v2-1-16 §4.3.1 +
+- Refresh rotation splits the scope (draft-ietf-oauth-v2-1-18 §4.3.1 +
   §4.3.3): the replacement refresh token retains the presented scope re-checked
   against the current `enabled` catalog, client registration, and user
   entitlements (revoked entries drop silently), while an explicit narrower

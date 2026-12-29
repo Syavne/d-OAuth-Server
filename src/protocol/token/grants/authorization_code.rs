@@ -149,7 +149,7 @@ pub async fn redeem_code(
   if inputs.code.trim().is_empty() {
     return Err(AppError::invalid_request("code is required"));
   }
-  // draft-ietf-oauth-v2-1-16 §4.1.3 and §10.2: `redirect_uri` is
+  // draft-ietf-oauth-v2-1-18 §4.1.3 and §10.2: `redirect_uri` is
   // accept-but-ignore at the token endpoint. An absent or empty value skips
   // the binding check; a supplied value must still match exactly.
   let redirect_binding = if inputs.redirect_uri.trim().is_empty() {

@@ -1621,7 +1621,7 @@ mod router_tests {
     Ok(())
   }
 
-  /// draft-ietf-oauth-v2-1-16 §1.5 + §7.14: the public listener pins a
+  /// draft-ietf-oauth-v2-1-18 §1.5 + §7.14: the public listener pins a
   /// TLS 1.2 minimum explicitly (not rustls defaults). The pinned set is
   /// exactly TLS 1.2 + TLS 1.3, so nothing older can be negotiated.
   #[test]

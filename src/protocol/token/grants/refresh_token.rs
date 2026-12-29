@@ -4,7 +4,7 @@
 //! proofs fresh on this request (tasks 20/21) before calling [`refresh`];
 //! this grant matches those proofs against the stored `cnf` binding, splits
 //! the scope (the replacement refresh token retains the presented scope per
-//! draft-ietf-oauth-v2-1-16 §4.3.3 while an explicit request narrows only the
+//! draft-ietf-oauth-v2-1-18 §4.3.3 while an explicit request narrows only the
 //! access token per §4.3.1), mints the replacement pair, and rotates
 //! atomically through [`TokenService::rotate`] (task-12 Lua compare-and-set
 //! with tombstone and request-id mapping).
@@ -130,7 +130,7 @@ pub struct RefreshUserStores<'a> {
 /// client-credentials subjects, synthetic principals — carries no user term)
 /// and the rotation re-checks the presented scope against the current
 /// `client_registered`, `user_entitled`, and `enabled` sets for the
-/// replacement refresh token (draft-ietf-oauth-v2-1-16 §4.3.3), so a revoked
+/// replacement refresh token (draft-ietf-oauth-v2-1-18 §4.3.3), so a revoked
 /// entitlement or a removed client scope drops out on refresh instead of
 /// surviving for the token's whole lifetime while an explicit narrower
 /// request narrows only the access token (§4.3.1). The grant's stored
@@ -212,7 +212,7 @@ pub async fn refresh_with_subject_check(
 /// freshly verified counterpart. Scope may only narrow (`invalid_scope`
 /// otherwise): the replacement refresh token retains the presented scope
 /// re-checked against the current catalog, client registration, and user
-/// entitlements (draft-ietf-oauth-v2-1-16 §4.3.3; revoked entries drop), while
+/// entitlements (draft-ietf-oauth-v2-1-18 §4.3.3; revoked entries drop), while
 /// an explicit request narrows only the access token (§4.3.1). The
 /// replacement pair is minted BEFORE the Lua script runs
 /// (barrier deferred to the rotation, which gates the response), so every

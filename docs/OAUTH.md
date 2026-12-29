@@ -6,13 +6,13 @@ grant machinery under `src/protocol/`.
 
 ## Specification reference
 
-This server targets **`draft-ietf-oauth-v2-1-16`**, "The OAuth 2.1
+This server targets **`draft-ietf-oauth-v2-1-18`**, "The OAuth 2.1
 Authorization Framework".
 
-- **Published:** 3 September 2026.
+- **Published:** 11 December 2026.
 - **URL:** https://datatracker.ietf.org/doc/html/draft-ietf-oauth-v2-1
 - **Versioned text:**
-  https://www.ietf.org/archive/id/draft-ietf-oauth-v2-1-16.txt
+  https://www.ietf.org/archive/id/draft-ietf-oauth-v2-1-18.txt
 
 This is an Internet-Draft (work in progress), not a published RFC. It may be
 updated, replaced, or obsoleted by other documents at any time, and citing it
@@ -41,16 +41,21 @@ practice in RFC 9700. This server enforces every one of these:
 
 | Delta | Behavior here | Reference |
 | --- | --- | --- |
-| PKCE is mandatory for every authorization-code flow | A request without `code_challenge` is rejected; only `S256` is accepted. | draft-ietf-oauth-v2-1-16, RFC 9700 §2.1.1 |
+| PKCE is mandatory for every authorization-code flow | A request without `code_challenge` is rejected; only `S256` is accepted. | draft-ietf-oauth-v2-1-18, RFC 9700 §2.1.1 |
 | The `plain` PKCE method is removed | `code_challenge_method=plain` is rejected. | RFC 7636 §4.3, RFC 9700 §2.1.1 |
-| The implicit grant is removed | Only `response_type=code` exists; there is no token response. | draft-ietf-oauth-v2-1-16, RFC 9700 |
-| The resource-owner-password grant is removed | There is no `grant_type=password` code path. | draft-ietf-oauth-v2-1-16 |
-| Bearer credentials in the URI query are rejected | Access tokens are presented in the `Authorization` header. | draft-ietf-oauth-v2-1-16 §5.1 |
+| The implicit grant is removed | Only `response_type=code` exists; there is no token response. | draft-ietf-oauth-v2-1-18, RFC 9700 |
+| The resource-owner-password grant is removed | There is no `grant_type=password` code path. | draft-ietf-oauth-v2-1-18 |
+| Bearer credentials in the URI query are rejected | Access tokens are presented in the `Authorization` header. | draft-ietf-oauth-v2-1-18 §5.1 |
 | Redirect URIs are matched exactly | No prefix or wildcard match; one RFC 8252 loopback exception (`localhost` only under `allow_localhost_redirect`). | RFC 9700 §2.1, RFC 3986 §6.2.1 |
 | All refresh tokens rotate on every use | Rotation with tombstone reuse detection applies to every refresh grant. | RFC 9700 §2.2.2, §4.14 |
 | Authorization codes are single-use and short-lived | A code is consumed atomically and capped at 60 seconds. | RFC 9700 §4.5.3 |
 | `state` is supported and echoed | The value is returned on the success and error redirects. | RFC 6749 §4.1.2.1 |
 | No open redirect | The redirect URI must be registered, attached, and enabled. | RFC 9700 §4.1.3 |
+
+The `-18` access-token syntax requirement is also enforced: opaque tokens are
+43-character base64url without padding and JWT access tokens are compact JOSE,
+both conforming to the `token68` syntax ([CONFORMANCE.md](CONFORMANCE.md)
+`C-36`).
 
 ## Endpoints
 
@@ -288,12 +293,13 @@ unbound public client redeems proof-free and receives a `Bearer` token; a
 bound public client without a proof fails closed.
 
 Behavior: the code is consumed exactly once. `redirect_uri` is accept-but-ignore
-(draft-16 §4.1.3, §10.2): a missing or empty value skips the binding check; a
+(draft-18 §4.1.3, §10.2): a missing or empty value skips the binding check; a
 supplied value must still match exactly or redemption fails `invalid_grant`.
 The client, PKCE verifier, and sender proof are all checked before minting. The
 token is minted
 under the code's grant chain. A refresh token is issued only if the client is
-registered for the refresh grant.
+registered for the refresh grant; that registration check is the explicit
+issuance decision required by draft-18 §3.2.3 (`C-38`).
 
 ### refresh_token
 
@@ -394,8 +400,8 @@ authorization server:
   before it is pinned.
 - Matching is exact Simple String Comparison: scheme, host, port, path, and
   trailing slash must match byte for byte. Uppercase scheme/host are not
-  folded (stricter than MCP's robustness SHOULD; clients should send the
-  canonical lowercase URI).
+  folded (stricter than MCP's robustness SHOULD; recorded as deviation `M-12`;
+  clients should send the canonical lowercase URI).
 - Persisted authorization state is scoped to `(client_id, resource)`: a CIMD
   client's refresh token stays pinned to its original audience and may only
   narrow it, never switch to a different resource (CIMD -03 §10.12; consent
@@ -499,7 +505,7 @@ Metadata advertises the capability as the local extension
 
 ## PKCE
 
-Reference: RFC 7636, RFC 9700 §2.1.1.
+Reference: RFC 7636, RFC 9700 §2.1.1, draft-18 §4.1.3.
 
 - `S256` is the only accepted `code_challenge_method`. `plain` is never
   advertised and never accepted.
@@ -508,7 +514,9 @@ Reference: RFC 7636, RFC 9700 §2.1.1.
 - The verifier is checked against the challenge at redemption with a
   constant-time comparison.
 - A challenge without a verifier, a verifier without a challenge, and neither
-  are all rejected. The verifier cannot be omitted to downgrade the request.
+  are all rejected. The verifier cannot be omitted to downgrade the request,
+  and it must be present if and only if the authorization request carried a
+  challenge (draft-18 §4.1.3).
 - RFC 7636 Appendix B test vector is covered by a unit test.
 
 ## Redirect URI matching
@@ -526,18 +534,25 @@ Reference: RFC 3986 §6.2.1, RFC 8252 §7.3, RFC 9700 §2.1.
   matches the same scheme, host, and path on any port, exactly like the
   literal-IP loopback forms; with it off, `http://localhost` is not a loopback
   host and is rejected as a registration and as a request.
-- A private-use URI scheme must contain reverse-DNS dot notation (draft-16
+- A private-use URI scheme must contain reverse-DNS dot notation (draft-18
   §2.3.1): `com.example.app:/cb` is accepted, `myapp:/cb` is rejected.
   `https` and the loopback `http` exception are unaffected.
 - A registered URI with userinfo, query, or fragment is never eligible for the
   loopback exception.
+- MCP profile deviation (`M-11`): MCP's security considerations limit redirect
+  URIs to `localhost` or `https`. This server deliberately also accepts
+  private-use reverse-DNS schemes for OAuth 2.1 native apps (`C-12`, `C-29`),
+  so MCP clients must register and use only `https` or loopback redirect URIs
+  (see [OPERATIONS.md](OPERATIONS.md#mcp-client-registration)).
 
 ### Error-delivery matrix
 
 Before a redirect URI is validated, the server must not redirect anywhere. It
 returns an HTML page with no `Location` header for: absent or unknown
 `client_id`, a JAR/PAR resolution failure, a `client_id` binding mismatch, and a
-missing or unregistered `redirect_uri`. The page carries the error's HTTP
+missing or unregistered `redirect_uri`. The direct page carries
+`invalid_client` for an unknown or inactive client (draft-18 §4.1.2.1; `C-25`).
+The page carries the error's HTTP
 status: client errors render `400`, a fail-closed Postgres/PII outage
 (`temporarily_unavailable`) renders `503` with `Retry-After: 1`, and a masked
 internal failure renders `500`.
@@ -762,7 +777,7 @@ Reference: RFC 9101 §4.1 and §5.2, RFC 9126 §2 and §3.
   silently from the retained scope (possibly to empty); an explicit `scope`
   must be a subset of the prior grant and all three current sets, and narrows
   only the access token and the response `scope` — the replacement refresh
-  token retains the full re-checked scope (draft-16 §4.3.1 + §4.3.3), so a
+  token retains the full re-checked scope (draft-18 §4.3.1 + §4.3.3), so a
   later rotation with an omitted `scope` restores the full retained scope.
 - A second authorization code made from the same request is a distinct code;
   each is single-use.

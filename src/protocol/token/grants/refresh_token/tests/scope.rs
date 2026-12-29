@@ -101,7 +101,7 @@ async fn grant_refresh_scope_widen_rejected() -> TestResult {
 }
 
 /// Narrowing on refresh keeps the new refresh token at the presented scope
-/// (draft-ietf-oauth-v2-1-16 §4.3.3) while the access token narrows
+/// (draft-ietf-oauth-v2-1-18 §4.3.3) while the access token narrows
 /// (§4.3.1): the response reports the narrowed access scope, the stored
 /// refresh record keeps the full scope, and the next rotation can still use
 /// the full scope.

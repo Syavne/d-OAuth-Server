@@ -800,7 +800,7 @@ async fn cli_redirect_upsert_and_attach() -> Result<(), TestError> {
       .is_err()
   );
 
-  // Draft-ietf-oauth-v2-1-16 §2.3.1: a dotless private-use scheme must be
+  // Draft-ietf-oauth-v2-1-18 §2.3.1: a dotless private-use scheme must be
   // rejected with `CliError::Input`, while reverse-DNS dotted schemes upsert.
   let dotless = redirect::run_uri(
     &context,

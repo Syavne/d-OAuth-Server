@@ -197,7 +197,7 @@ pub async fn upsert(
   if !crate::protocol::redirect_repo::is_valid_redirect_scheme(uri) {
     return Err(CliError::Input(
       "redirect URI private-use scheme must contain reverse-DNS dot notation \
-       (draft-ietf-oauth-v2-1-16 §2.3.1)"
+       (draft-ietf-oauth-v2-1-18 §2.3.1)"
         .to_owned(),
     ));
   }

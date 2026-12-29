@@ -154,7 +154,7 @@ pub fn effective_scope(input: &ScopeInput<'_>) -> Result<ScopeSet, AppError> {
   }
 }
 
-/// The refresh scope split (draft-ietf-oauth-v2-1-16 §4.3.1 + §4.3.3):
+/// The refresh scope split (draft-ietf-oauth-v2-1-18 §4.3.1 + §4.3.3):
 /// `retained` feeds the replacement refresh token, `access` feeds the
 /// access token and the response `scope`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,7 +166,7 @@ pub struct RefreshScopes {
   pub access: ScopeSet,
 }
 
-/// Refresh may narrow but never widen (draft-ietf-oauth-v2-1-16 §4.3.1 +
+/// Refresh may narrow but never widen (draft-ietf-oauth-v2-1-18 §4.3.1 +
 /// §4.3.3): the replacement refresh token keeps the presented scope
 /// re-checked against the current sets (revoked entries drop silently, which
 /// may leave it empty), while an explicit `Some` request narrows only the

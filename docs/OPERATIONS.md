@@ -112,7 +112,7 @@ d-oauth-server client set-access-token-format --client-id <id> --format opaque|j
 
 A redirect URI is a global catalog entry; a client attaches to it. `/authorize`
 matches only the client's attached and enabled `authorize` set. A private-use
-URI scheme must contain reverse-DNS dot notation (draft-16 §2.3.1):
+URI scheme must contain reverse-DNS dot notation (draft-18 §2.3.1):
 `com.example.app:/` is accepted and `myapp:/` is rejected at creation.
 Detaching or disabling a URI stops future redirects to it; already issued
 tokens are unaffected. Deleting a referenced URI disables it instead.
@@ -383,8 +383,12 @@ parameters (for example `max_age`, RFC 9470) and with schemes other than
 ## MCP client registration
 
 An MCP client needs a client identity at the authorization server. There are
-three supported paths, in order of preference. They are per-client choices; the
-one server-wide setting they share is whether the host `localhost` counts as an
+three supported paths. MCP's priority order is pre-registration (credentials
+already held for this server), then CIMD, then DCR. Dynamic client registration
+is deprecated as of MCP 2026-07-28 (PR #2858) and remains in the specification
+for at least twelve months as a backwards-compatibility fallback, so the server
+keeps it gated and prefers CIMD. The paths are per-client choices; the one
+server-wide setting they share is whether the host `localhost` counts as an
 RFC 8252 loopback redirect (`allow_localhost_redirect`).
 
 The full list of what an MCP deployment needs from this server is the `M-` block
@@ -404,14 +408,16 @@ The canonical MCP server URI may carry a path and a port (for example
 `https://mcp.example.com/mcp` or `https://mcp.example.com:8443`). Matching is
 exact with no wildcard, prefix, or normalization, so the catalog row must be
 the exact URI the client sends; MCP clients should send the canonical
-lowercase scheme/host (uppercase scheme/host are not folded). With the flag
-off or the URI uncataloged, the `resource` parameter fails with
+lowercase scheme/host (uppercase scheme/host are not folded; deviation `M-12`
+in [CONFORMANCE.md](CONFORMANCE.md#mcp-authorization-requirements)). With the
+flag off or the URI uncataloged, the `resource` parameter fails with
 `invalid_target`: as an error redirect from `/authorize` and as a direct
 error from `/token`.
 
 For MCP client redirects, use only `https` or loopback URIs. The server also
 supports private-use reverse-DNS schemes for OAuth 2.1 native apps, but MCP's
-security guidance limits redirect URIs to `localhost` or `https`.
+security guidance limits redirect URIs to `localhost` or `https` (deviation
+`M-11` in [CONFORMANCE.md](CONFORMANCE.md#mcp-authorization-requirements)).
 
 ### 1. CIMD (primary, no registration)
 
@@ -458,7 +464,7 @@ for display. A `private_key_jwt` document carries exactly one of inline
 rejected). No `/register` call and no initial-access token are involved. See
 [OAUTH.md](OAUTH.md#client-id-metadata-documents-cimd).
 
-### 2. Open dynamic client registration
+### 2. Open dynamic client registration (deprecated fallback)
 
 This lets any caller register a client with `POST /register` and no token. It
 needs all of the following:
@@ -475,7 +481,7 @@ always loopback; `localhost` is loopback only with the flag on. Open
 registration is anonymous client creation, so prefer it only where that risk is
 acceptable.
 
-### 3. IAT-gated dynamic client registration
+### 3. IAT-gated dynamic client registration (deprecated fallback)
 
 With `allow_open_registration=false` (the default), the client must present a
 one-time initial-access token:

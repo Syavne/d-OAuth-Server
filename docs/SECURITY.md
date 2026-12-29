@@ -10,7 +10,7 @@ guide.
 
 For a security reviewer and an operator: what the server protects, how, and what
 to do when something goes wrong. The standards behind the design are RFC 9700
-(BCP 240) and `draft-ietf-oauth-v2-1-16` (published 3 September 2026; an
+(BCP 240) and `draft-ietf-oauth-v2-1-18` (published 11 December 2026; an
 Internet-Draft, not an RFC, at
 https://datatracker.ietf.org/doc/html/draft-ietf-oauth-v2-1). The per-feature
 support matrix — what is enforced, what sits behind a configuration key, and
@@ -545,8 +545,12 @@ configure one as fail-open is a load-time error.
 
 - Redirect URI matching is exact, with the RFC 8252 loopback exception only.
   There are no wildcards and no prefix matches. A private-use scheme must
-  contain reverse-DNS dot notation (draft-16 §2.3.1): `com.example.app:/` is
+  contain reverse-DNS dot notation (draft-18 §2.3.1): `com.example.app:/` is
   accepted, `myapp:/` is rejected; `https` and loopback are unaffected.
+  MCP's security considerations limit redirect URIs to `localhost` or `https`;
+  keeping private-use scheme support is a recorded deviation for MCP (`M-11`,
+  [OAUTH.md](OAUTH.md#redirect-uri-matching)), so MCP clients must use only
+  `https` or loopback redirect URIs.
 - The loopback exception covers the literal hosts `127.0.0.1` and `[::1]`
   unconditionally. The host `localhost` is covered only when
   `allow_localhost_redirect` is set (default off). RFC 8252 §8.3 warns that a
@@ -563,11 +567,14 @@ configure one as fail-open is a load-time error.
 - Scope is intersected: `requested ∩ client-registered ∩ user-entitled ∩
   enabled`. Refresh re-checks the current `enabled` catalog, the client's
   current registration, and the user's current entitlements (fresh Postgres
-  reads) and splits the result (draft-16 §4.3.1 + §4.3.3): the replacement
+  reads) and splits the result (draft-18 §4.3.1 + §4.3.3): the replacement
   refresh token retains the presented scope minus revoked entries (dropped
   silently, possibly to empty), while an explicit narrower `scope` narrows only
   the access token and the response `scope` — the next rotation from the
   retained refresh token can still use the full retained scope.
+- Resource audience binding uses an exact-match catalog with no case folding or
+  wildcard match; uppercase scheme/host are rejected rather than normalized
+  (`M-12`, [OAUTH.md](OAUTH.md#resource-indicators-rfc-8707)).
 - The login, consent, and device pages set a strict CSP with
   `frame-ancestors 'none'`. They use server-side sessions, CSRF protection, and
   no open redirect.

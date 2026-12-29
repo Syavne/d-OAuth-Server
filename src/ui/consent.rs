@@ -590,7 +590,7 @@ pub async fn post_consent(
   }
 }
 
-/// `303 See Other` to `location` (draft-ietf-oauth-v2-1-16 §7.5.4 SHOULD:
+/// `303 See Other` to `location` (draft-ietf-oauth-v2-1-18 §7.5.4 SHOULD:
 /// POST success redirects to a `GET`); an invalid header fails closed to a
 /// `500`.
 fn redirect(location: &str) -> Response {

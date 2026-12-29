@@ -250,7 +250,7 @@ fn redirect_uri_exact_takes_precedence_over_loopback() {
 
 #[test]
 fn redirect_uri_private_scheme_without_dot_is_rejected() {
-  // draft-ietf-oauth-v2-1-16 §2.3.1 SHOULD: a private-use scheme is
+  // draft-ietf-oauth-v2-1-18 §2.3.1 SHOULD: a private-use scheme is
   // reverse-DNS based, so it must contain a `.`.
   let registered = ["myapp:/cb"];
   assert_eq!(
