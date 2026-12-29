@@ -356,11 +356,27 @@ async fn oauth21_value_cap_state_par() -> Result<(), TestError> {
   let auth = bare_auth(client_id);
   let issuer = h.issuer.clone();
   let ctx = ctx_of(&issuer);
-  let mut stores = stores_of(&mut h);
-  match push_authorization_request(&mut stores, &ctx, &auth, &params, &[]).await {
-    Err(error) => expect_code(&error, OAuthErrorCode::InvalidRequest),
-    Ok(_) => Err(TestError::Unexpected(
-      "oversized PAR state accepted".to_owned(),
-    )),
+  {
+    let mut stores = stores_of(&mut h);
+    match push_authorization_request(&mut stores, &ctx, &auth, &params, &[]).await {
+      Err(error) => expect_code(&error, OAuthErrorCode::InvalidRequest)?,
+      Ok(_) => {
+        return Err(TestError::Unexpected(
+          "oversized PAR state accepted".to_owned(),
+        ));
+      }
+    }
   }
+
+  // At-limit state is accepted, including a two-byte UTF-8 value at exactly
+  // 1024 bytes.
+  params.insert(
+    "state".to_owned(),
+    "é".repeat(crate::protocol::params::MAX_STATE_BYTES / 2),
+  );
+  let mut stores = stores_of(&mut h);
+  push_authorization_request(&mut stores, &ctx, &auth, &params, &[])
+    .await
+    .map_err(|error| TestError::Unexpected(format!("at-limit PAR state rejected: {error}")))?;
+  Ok(())
 }

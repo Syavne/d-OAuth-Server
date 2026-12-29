@@ -125,8 +125,9 @@ pub struct CodeTokenResponse {
 /// Redeem an authorization code at the token endpoint (RFC 9700 §4.5.3).
 ///
 /// The client is authenticated and its sender proofs verified first, then the
-/// presented `code` must fit the 256-byte cap (`invalid_request` before any
-/// validation or consume), the presented resource set is catalog-validated
+/// presented `code` (after trimming surrounding whitespace) must fit the
+/// 256-byte cap (`invalid_request` before any validation or consume), the
+/// presented resource set is catalog-validated
 /// (`invalid_target` while the code stays live), and only then is the code
 /// consumed atomically bound to
 /// the expected client id, redirect URI, and PKCE challenge: a foreign or
@@ -148,7 +149,8 @@ pub async fn redeem_code(
   state: &mut CodeGrantState<'_>,
   inputs: &CodeGrantInputs<'_>,
 ) -> Result<CodeTokenResponse, AppError> {
-  if inputs.code.trim().is_empty() {
+  let code = inputs.code.trim();
+  if code.is_empty() {
     return Err(AppError::invalid_request("code is required"));
   }
   // draft-ietf-oauth-v2-1-18 §4.1.3 and §10.2: `redirect_uri` is
@@ -211,7 +213,7 @@ pub async fn redeem_code(
   // callers keep invalid_client precedence) and BEFORE resource validation,
   // keyed hashing, or consume. At-cap values continue on the normal lookup
   // path; oversized values fail closed with invalid_request.
-  crate::protocol::params::check_code_len(inputs.code)?;
+  crate::protocol::params::check_code_len(code)?;
 
   // RFC 8707 §2: the presented set is catalog-validated before the consume,
   // so a disabled flag, a non-`https` value, or an unknown/disabled member
@@ -225,7 +227,7 @@ pub async fn redeem_code(
 
   let record = consume_code(
     state,
-    inputs.code.trim(),
+    code,
     client.client_id.as_str(),
     redirect_binding,
     expected_challenge.as_str(),
@@ -2345,8 +2347,17 @@ mod tests {
       }
     }
 
-    // The rejected over-limit attempt must not burn the live code.
-    let valid_inputs = code_inputs(&issued, &client_id, &[]);
+    // The rejected over-limit attempt must not burn the live code. The cap
+    // measures the trimmed value that is hashed and consumed, so surrounding
+    // whitespace does not turn a valid code into an oversized one.
+    let padded = format!(
+      "{}{}{}",
+      " ".repeat(crate::protocol::params::MAX_CODE_BYTES + 1),
+      issued.code,
+      " ".repeat(crate::protocol::params::MAX_CODE_BYTES + 1),
+    );
+    let mut valid_inputs = code_inputs(&issued, &client_id, &[]);
+    valid_inputs.code = padded.as_str();
     redeem_once(&mut h, &valid_inputs, now)
       .await
       .map_err(|error| {

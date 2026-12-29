@@ -719,3 +719,26 @@ async fn oauth21_metadata_grant_list_e2e() -> Result<(), TestError> {
   )?;
   Ok(())
 }
+
+/// With token exchange enabled, metadata advertises the token-exchange URN in
+/// the stable five-grant order.
+#[tokio::test]
+async fn oauth21_metadata_grant_list_enabled_e2e() -> Result<(), TestError> {
+  let world = World::start_with(open_rate_limit(), json!({"allow_token_exchange": true})).await?;
+  let (status, _, body) = world
+    .get("/.well-known/oauth-authorization-server", &[])
+    .await?;
+  ensure(status.is_success(), "metadata must 200")?;
+  ensure(
+    json_body(&body)?["grant_types_supported"]
+      == json!([
+        "authorization_code",
+        "refresh_token",
+        "client_credentials",
+        "urn:ietf:params:oauth:grant-type:device_code",
+        "urn:ietf:params:oauth:grant-type:token-exchange"
+      ]),
+    format!("enabled metadata must include token exchange: {body}"),
+  )?;
+  Ok(())
+}

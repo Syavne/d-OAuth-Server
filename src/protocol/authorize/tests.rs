@@ -1385,13 +1385,10 @@ async fn oauth21_value_cap_state_authorize() -> TestResult {
     return Err("at-limit state was not carried through".into());
   }
 
-  let marker = "OVERSIZED_STATE_MARKER_";
-  let over = format!(
-    "{marker}{}",
-    "b".repeat(crate::protocol::params::MAX_STATE_BYTES)
-  );
-  params.insert("state".to_owned(), over);
-  match validate(AuthorizeInput {
+  // Two-byte UTF-8 boundary: 512 × 'é' is exactly 1024 bytes.
+  let multibyte_at = "é".repeat(crate::protocol::params::MAX_STATE_BYTES / 2);
+  params.insert("state".to_owned(), multibyte_at.clone());
+  let validated = validate(AuthorizeInput {
     pool: &pool,
     keys: &keys,
     conn: &mut conn,
@@ -1400,6 +1397,76 @@ async fn oauth21_value_cap_state_authorize() -> TestResult {
     allow_localhost_redirect: false,
     cimd: None,
     query: &params,
+    resources: Vec::new(),
+    resource_indicators_enabled: false,
+  })
+  .await
+  .map_err(|failure| format!("multibyte at-limit state rejected: {}", failure.code()))?;
+  if validated.state.as_deref() != Some(multibyte_at.as_str()) {
+    return Err("multibyte at-limit state was not carried through".into());
+  }
+
+  let marker = "OVERSIZED_STATE_MARKER_";
+  let over = format!(
+    "{marker}{}",
+    "b".repeat(crate::protocol::params::MAX_STATE_BYTES)
+  );
+  params.insert("state".to_owned(), over);
+  expect_state_cap_page(&pool, &keys, &mut conn, &store, &params, marker).await
+}
+
+/// An oversized `state` inside a signed JAR request object is capped after the
+/// merge, returning the same direct 400 page with no `Location` and no echo.
+#[tokio::test]
+async fn oauth21_value_cap_state_authorize_jar() -> TestResult {
+  let (_db, pool) = migrated_pool().await?;
+  let keys = test_keys()?;
+  let client_id = "authz-state-cap-jar";
+  let signer = TestSigner::generate("jar-state-cap-key")?;
+  provision_signing(&pool, &keys, client_id, signer.jwks.clone()).await?;
+  let challenge = challenge_from_verifier(VERIFIER).map_err(|_| "bad fixture verifier")?;
+  let marker = "OVERSIZED_JAR_STATE_MARKER_";
+  let state = format!(
+    "{marker}{}",
+    "c".repeat(crate::protocol::params::MAX_STATE_BYTES)
+  );
+  let request = signer.request_object(
+    "jar-state-cap-key",
+    client_id,
+    serde_json::json!({
+      "response_type": "code",
+      "redirect_uri": REDIRECT,
+      "scope": "api:read",
+      "code_challenge": challenge,
+      "code_challenge_method": "S256",
+      "state": state,
+    }),
+  )?;
+  let params = query(&[("client_id", client_id), ("request", request.as_str())]);
+  let mut conn = offline_redis()?;
+  let store = test_store();
+  expect_state_cap_page(&pool, &keys, &mut conn, &store, &params, marker).await
+}
+
+/// Assert an authorize request fails as a direct `invalid_request` page with
+/// no `Location` and no echo of `marker`.
+async fn expect_state_cap_page(
+  pool: &sqlx::PgPool,
+  keys: &KeyRing,
+  conn: &mut RedisConn,
+  store: &Store,
+  params: &HashMap<String, String>,
+  marker: &str,
+) -> TestResult {
+  match validate(AuthorizeInput {
+    pool,
+    keys,
+    conn,
+    store,
+    issuer: ISSUER,
+    allow_localhost_redirect: false,
+    cimd: None,
+    query: params,
     resources: Vec::new(),
     resource_indicators_enabled: false,
   })

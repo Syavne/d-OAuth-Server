@@ -181,8 +181,8 @@ async fn list_for_client(context: &Context, client_id: &str) -> Result<(), CliEr
 ///
 /// The URI first passes the shared
 /// [`crate::protocol::redirect_repo::validate_registered_redirect_uri`] shape
-/// validator (scheme, userinfo, fragment, reserved response query parameter);
-/// a static query is allowed. The write routes through
+/// validator (scheme, whitespace/control characters, userinfo, fragment,
+/// reserved response query parameter); a static query is allowed. The write routes through
 /// [`redirect_repo::upsert`] with the PII key ring and
 /// the dual-write flag, so the URI is sealed into `uri_enc` and blind-indexed
 /// into `uri_index`. An already-sealed row is left untouched (`Unchanged`),

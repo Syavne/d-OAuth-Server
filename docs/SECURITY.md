@@ -562,12 +562,12 @@ configure one as fail-open is a load-time error.
   byte-for-byte and retained on success, error, and consent-denial redirects.
   One shared validator runs at every registration path (CLI upsert/config sync,
   DCR metadata/registration/management, CIMD document validation) and inside the
-  matcher as fail-closed defense: it rejects userinfo, fragments, and any query
-  parameter whose application/x-www-form-urlencoded-decoded name is an
-  authorization-response parameter (`code`, `state`, `iss`, `error`,
-  `error_description`, `error_uri`; case-sensitive). This closes response
-  parameter collision and ambiguity; static parameters are never normalized or
-  rewritten.
+  matcher as fail-closed defense: it rejects whitespace/control characters,
+  userinfo, fragments, and any query parameter whose
+  application/x-www-form-urlencoded-decoded name is an authorization-response
+  parameter (`code`, `state`, `iss`, `error`, `error_description`, `error_uri`;
+  case-sensitive). This closes response parameter collision and ambiguity;
+  static parameters are never normalized or rewritten.
 - The loopback exception covers the literal hosts `127.0.0.1` and `[::1]`
   unconditionally. It ignores the port only and requires scheme, host, path,
   and query equality, so a loopback request cannot add or change a static
@@ -587,7 +587,8 @@ configure one as fail-open is a load-time error.
   oversized merged value is a direct `400 invalid_request` page with no
   `Location` and no echo, and at `/par` it is `invalid_request`. `code` is
   capped at 256 bytes at `/token` after client authentication and sender-proof
-  verification and before resource validation, hashing, or consume;
+  verification and before resource validation, hashing, or consume, measured
+  after trimming surrounding whitespace (the same value hashed and consumed);
   unauthenticated over-limit requests keep `invalid_client` precedence.
 - PKCE is `S256` only. A verifier cannot be omitted to downgrade.
 - Scope is intersected: `requested ∩ client-registered ∩ user-entitled ∩

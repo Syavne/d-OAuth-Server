@@ -389,6 +389,16 @@ fn oauth21_value_cap_state_unit() -> TestResult {
   }
   let at_limit = "a".repeat(MAX_STATE_BYTES);
   check_state_len(&at_limit)?;
+  let multibyte_at = "é".repeat(MAX_STATE_BYTES / 2);
+  check_state_len(&multibyte_at)?;
+  let multibyte_over = "é".repeat(MAX_STATE_BYTES / 2 + 1);
+  match check_state_len(&multibyte_over) {
+    Err(error) if error.code() == OAuthErrorCode::InvalidRequest => {}
+    Err(other) => {
+      return Err(format!("wrong code for multibyte oversized state: {}", other.code()).into());
+    }
+    Ok(_) => return Err("multibyte oversized state was accepted".into()),
+  }
   let over = format!("OVERLIMIT{}", "b".repeat(MAX_STATE_BYTES));
   match check_state_len(&over) {
     Err(error) if error.code() == OAuthErrorCode::InvalidRequest => {
@@ -411,6 +421,16 @@ fn oauth21_value_cap_code_unit() -> TestResult {
   }
   let at_limit = "a".repeat(MAX_CODE_BYTES);
   check_code_len(&at_limit)?;
+  let multibyte_at = "é".repeat(MAX_CODE_BYTES / 2);
+  check_code_len(&multibyte_at)?;
+  let multibyte_over = "é".repeat(MAX_CODE_BYTES / 2 + 1);
+  match check_code_len(&multibyte_over) {
+    Err(error) if error.code() == OAuthErrorCode::InvalidRequest => {}
+    Err(other) => {
+      return Err(format!("wrong code for multibyte oversized code: {}", other.code()).into());
+    }
+    Ok(_) => return Err("multibyte oversized code was accepted".into()),
+  }
   let over = format!("OVERLIMIT{}", "b".repeat(MAX_CODE_BYTES));
   match check_code_len(&over) {
     Err(error) if error.code() == OAuthErrorCode::InvalidRequest => {

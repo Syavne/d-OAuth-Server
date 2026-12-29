@@ -469,3 +469,70 @@ async fn oauth21_redirect_query_allow_e2e() -> Result<(), TestError> {
   )?;
   Ok(())
 }
+
+/// Denying consent for a client with a static-query redirect retains the query
+/// on the `access_denied` redirect and issues no code.
+#[tokio::test]
+async fn oauth21_redirect_query_allow_deny_e2e() -> Result<(), TestError> {
+  const QUERY_URI: &str = "http://127.0.0.1:9/cb?tenant=acme";
+  const QUERY_CLIENT_ID: &str = "e2e-flow-query-deny-redirect";
+  let world = World::start(open_rate_limit()).await?;
+  seed_client(
+    &world.pool,
+    &world.state.keys,
+    QUERY_CLIENT_ID,
+    None,
+    &["authorization_code", "refresh_token"],
+    SCOPE,
+    TokenEndpointAuthMethod::None,
+  )
+  .await?;
+  attach_redirect(&world.pool, &world.state.keys, QUERY_CLIENT_ID, QUERY_URI).await?;
+  let browser = begin_browser_for(
+    world,
+    QUERY_CLIENT_ID,
+    QUERY_URI,
+    SCOPE,
+    "flow-query-deny@example.test",
+    "correct-horse-28-query-deny-case",
+  )
+  .await?;
+  let code_2fa = totp_now(&browser.totp_secret).await?;
+  let (status, headers, body) = post_login(&browser, &browser.password.clone(), &code_2fa).await?;
+  ensure(
+    status == reqwest::StatusCode::SEE_OTHER,
+    format!("login must 303 to consent: {status} {body}"),
+  )?;
+  let session = cookie_value(&headers, SESSION_COOKIE)?;
+  let (status, _, body) = get_consent(&browser, &session).await?;
+  ensure(
+    status == reqwest::StatusCode::OK,
+    format!("consent must render: {status} {body}"),
+  )?;
+  let bound = hidden_input(&body, "request_id")?;
+  let consent_csrf = hidden_input(&body, "csrf")?;
+  let (status, headers, _) =
+    post_consent(&browser, &session, &bound, &consent_csrf, "deny").await?;
+  ensure(
+    status == reqwest::StatusCode::SEE_OTHER,
+    format!("consent denial must 303 to the redirect: {status}"),
+  )?;
+  let location = location_of(&headers)?;
+  ensure(
+    location.starts_with(&format!("{QUERY_URI}&")),
+    format!("denial redirect must retain the static query and append with &: {location}"),
+  )?;
+  ensure(
+    query_value(&location, "tenant")? == "acme",
+    format!("denial redirect widened or dropped the static query: {location}"),
+  )?;
+  ensure(
+    query_value(&location, "error")? == "access_denied",
+    "denial redirect must carry error=access_denied",
+  )?;
+  ensure(
+    !has_query_key(&location, "code"),
+    "denial redirect must issue zero codes",
+  )?;
+  Ok(())
+}

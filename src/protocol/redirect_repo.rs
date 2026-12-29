@@ -11,12 +11,13 @@
 //! A registered redirect URI may carry a static query (draft-ietf-oauth-v2-1-18
 //! §2.3) which is retained on redirects and matched byte-for-byte; the query
 //! must not contain an authorization-response parameter name. One shared
-//! validator, [`validate_registered_redirect_uri`], rejects userinfo,
-//! fragments, malformed schemes, and reserved response parameter names for
-//! every registration path and the matcher itself.
+//! validator, [`validate_registered_redirect_uri`], rejects whitespace/control
+//! characters, userinfo, fragments, malformed schemes, and reserved response
+//! parameter names for every registration path and the matcher itself.
 //!
-//! Fail-closed: a registered URI carrying userinfo, a fragment, or a reserved
-//! response parameter in its query is never eligible, plaintext `http` to a
+//! Fail-closed: a registered URI carrying whitespace/control characters,
+//! userinfo, a fragment, or a reserved response parameter in its query is never
+//! eligible, plaintext `http` to a
 //! non-loopback host is refused, `localhost` is loopback only under the
 //! explicit flag, and matching never falls back to prefix/wildcard/substring
 //! comparison. A [`RedirectDecision::Reject`] means the authorization request
@@ -48,6 +49,9 @@ pub enum RedirectUriError {
   /// The URI could not be parsed as an absolute URI.
   #[error("redirect URI must be an absolute URI")]
   Malformed,
+  /// The URI contained whitespace or a control character.
+  #[error("redirect URI must not contain whitespace or control characters")]
+  InvalidCharacter,
   /// The authority carried userinfo.
   #[error("redirect URI must not contain userinfo")]
   UserInfo,
@@ -63,17 +67,20 @@ pub enum RedirectUriError {
 ///
 /// One shared check for CLI upsert/config sync, DCR metadata validation, CIMD
 /// document validation, and the matcher as fail-closed defense: a valid
-/// scheme (private-use schemes carry reverse-DNS dot notation), no userinfo,
-/// no fragment, and no query parameter whose
-/// application/x-www-form-urlencoded-decoded name is an authorization-response
-/// parameter (`code`, `state`, `iss`, `error`, `error_description`,
-/// `error_uri`; case-sensitive). Static query parameters are preserved and
-/// matched byte-for-byte.
+/// scheme (private-use schemes carry reverse-DNS dot notation), no whitespace
+/// or control characters, no userinfo, no fragment, and no query parameter
+/// whose application/x-www-form-urlencoded-decoded name is an
+/// authorization-response parameter (`code`, `state`, `iss`, `error`,
+/// `error_description`, `error_uri`; case-sensitive). Static query parameters
+/// are preserved and matched byte-for-byte.
 ///
 /// # Errors
 ///
 /// Returns the matching [`RedirectUriError`] for the first rejected shape.
 pub fn validate_registered_redirect_uri(uri: &str) -> Result<(), RedirectUriError> {
+  if uri.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    return Err(RedirectUriError::InvalidCharacter);
+  }
   if !is_valid_redirect_scheme(uri) {
     return Err(RedirectUriError::InvalidScheme);
   }

@@ -446,3 +446,28 @@ fn oauth21_redirect_query_guard_unit() {
     );
   }
 }
+
+/// The shared validator rejects whitespace and control characters anywhere in
+/// a registered redirect URI, including inside a static query, and the matcher
+/// fails closed on the same inputs.
+#[test]
+fn oauth21_redirect_whitespace_control_rejected() {
+  for bad in [
+    "https://client.example.test/cb?tenant=ac me",
+    "https://client.example.test/cb?tenant=acme\n",
+    "https://client.example.test/cb\t?tenant=acme",
+    "https://client.example.test/cb\r",
+    " https://client.example.test/cb",
+  ] {
+    assert_eq!(
+      validate_registered_redirect_uri(bad),
+      Err(RedirectUriError::InvalidCharacter),
+      "whitespace/control must be rejected: {bad:?}"
+    );
+    assert_eq!(
+      match_redirect_uri(&[bad], bad, false),
+      RedirectDecision::Reject,
+      "matcher must reject whitespace/control: {bad:?}"
+    );
+  }
+}

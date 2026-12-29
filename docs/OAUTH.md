@@ -539,10 +539,11 @@ Reference: RFC 3986 §6.2.1, RFC 8252 §7.3, RFC 9700 §2.1.
   query is retained on success, error, and consent-denial redirects (they append
   response parameters with `&`), and matching includes it byte-for-byte. The
   same shared validator used by CLI upsert/config sync, DCR, and CIMD rejects
-  userinfo, fragments, and any query parameter whose
-  application/x-www-form-urlencoded-decoded name is an authorization-response
-  parameter (`code`, `state`, `iss`, `error`, `error_description`, `error_uri`;
-  case-sensitive). The matcher applies the same validation fail-closed.
+  whitespace/control characters, userinfo, fragments, and any query parameter
+  whose application/x-www-form-urlencoded-decoded name is an
+  authorization-response parameter (`code`, `state`, `iss`, `error`,
+  `error_description`, `error_uri`; case-sensitive). The matcher applies the
+  same validation fail-closed.
 - The one exception to exact matching is a native-app loopback URI. A registered
   `http://127.0.0.1` or `http://[::1]` matches the same scheme, host, path, and
   query on any port, and the request must carry no userinfo or fragment. A
@@ -555,9 +556,9 @@ Reference: RFC 3986 §6.2.1, RFC 8252 §7.3, RFC 9700 §2.1.
 - A private-use URI scheme must contain reverse-DNS dot notation (draft-18
   §2.3.1): `com.example.app:/cb` is accepted, `myapp:/cb` is rejected.
   `https` and the loopback `http` exception are unaffected.
-- Userinfo, a fragment, or a reserved authorization-response query parameter in
-  a registered URI is rejected at registration and is never eligible for a
-  match.
+- Whitespace/control characters, userinfo, a fragment, or a reserved
+  authorization-response query parameter in a registered URI are rejected at
+  registration and are never eligible for a match.
 - MCP profile deviation (`M-11`): MCP's security considerations limit redirect
   URIs to `localhost` or `https`. This server deliberately also accepts
   private-use reverse-DNS schemes for OAuth 2.1 native apps (`C-12`, `C-29`),
@@ -652,7 +653,7 @@ not spec-mandated numbers):
 | Parameter | Cap | Failure behavior |
 | --- | --- | --- |
 | `state` | 1024 bytes | At `/authorize`, enforced on the merged request (query, PAR, or JAR) after client resolution and before redirect-URI matching: an oversized value is a direct `400 invalid_request` page with no `Location` and no value echo. At `/par`, an oversized `state` is `invalid_request`. At-limit values proceed normally. |
-| `code` | 256 bytes | At `/token`, enforced in `redeem_code` after client authentication and sender-proof verification, before resource validation, keyed hashing, or consume: oversized is `invalid_request`. Unauthenticated over-limit requests keep `invalid_client` precedence; at-cap values reach the normal lookup (unknown codes remain `invalid_grant`, valid codes still redeem). |
+| `code` | 256 bytes | At `/token`, enforced in `redeem_code` after client authentication and sender-proof verification, before resource validation, keyed hashing, or consume, measured after trimming surrounding whitespace (the same value hashed and consumed): oversized is `invalid_request`. Unauthenticated over-limit requests keep `invalid_client` precedence; at-cap values reach the normal lookup (unknown codes remain `invalid_grant`, valid codes still redeem). |
 
 The caps stay within the 8000-octet request-line guidance in `-18` §1.7.1.
 Other bounds remain in force: form pairs (`MAX_FORM_PAIRS`), `resource` values

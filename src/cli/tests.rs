@@ -837,6 +837,69 @@ async fn cli_redirect_upsert_and_attach() -> Result<(), TestError> {
     "dotted reverse-DNS scheme must still upsert"
   );
 
+  // The shared validator rejects reserved response query parameters and
+  // whitespace/control characters through both CLI create and config sync,
+  // while a static query still upserts.
+  for bad in [
+    format!(
+      "https://cli-{}.example.test/cb?code=1",
+      uuid::Uuid::new_v4()
+    ),
+    format!(
+      "https://cli-{}.example.test/cb?tenant=acme\n",
+      uuid::Uuid::new_v4()
+    ),
+  ] {
+    let rejected = redirect::run_uri(
+      &context,
+      RedirectUriCommand::Create {
+        uri: bad.clone(),
+        kind: "authorize".to_owned(),
+        description: None,
+      },
+    )
+    .await;
+    assert!(
+      matches!(rejected, Err(super::context::CliError::Input(_))),
+      "invalid redirect URI must be rejected with CliError::Input: {bad:?}"
+    );
+  }
+  let bad_sync = SyncFile {
+    redirect_uris: vec![RedirectEntry {
+      uri: "https://cli-sync.example.test/cb?code=1".to_owned(),
+      kind: "authorize".to_owned(),
+      description: None,
+      enabled: true,
+    }],
+    ..SyncFile::default()
+  };
+  assert!(
+    matches!(
+      super::sync::apply(&context, &bad_sync).await,
+      Err(super::context::CliError::Input(_))
+    ),
+    "config sync must reject a reserved response query parameter"
+  );
+  let static_query_uri = format!(
+    "https://cli-{}.example.test/cb?tenant=acme",
+    uuid::Uuid::new_v4()
+  );
+  redirect::run_uri(
+    &context,
+    RedirectUriCommand::Create {
+      uri: static_query_uri.clone(),
+      kind: "authorize".to_owned(),
+      description: None,
+    },
+  )
+  .await?;
+  assert!(
+    redirect::find_redirect_id(&context, &static_query_uri, "authorize")
+      .await
+      .is_ok(),
+    "static query redirect must still upsert"
+  );
+
   // An unknown URI is a clean not-found, not a database error.
   let missing =
     redirect::find_redirect_id(&context, "https://unknown.example.test/x", "authorize").await;

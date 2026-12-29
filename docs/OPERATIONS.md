@@ -115,12 +115,13 @@ matches only the client's attached and enabled `authorize` set. Every
 registration path (CLI create, `config sync`, DCR, CIMD) runs the shared
 validator `redirect_repo::validate_registered_redirect_uri`: a private-use URI
 scheme must contain reverse-DNS dot notation (draft-18 §2.3.1), so
-`com.example.app:/` is accepted and `myapp:/` is rejected at creation; userinfo,
-fragments, and query parameters whose form-urlencoded-decoded names are
-authorization-response parameters (`code`, `state`, `iss`, `error`,
-`error_description`, `error_uri`) are rejected. A static query string is
-allowed, matched byte-for-byte, and retained on redirects; a loopback URI may
-carry a static query under the non-`catalog` DCR policies. Detaching or
+`com.example.app:/` is accepted and `myapp:/` is rejected at creation;
+whitespace/control characters, userinfo, fragments, and query parameters whose
+form-urlencoded-decoded names are authorization-response parameters (`code`,
+`state`, `iss`, `error`, `error_description`, `error_uri`) are rejected. A
+static query string is allowed, matched byte-for-byte, and retained on
+redirects; a loopback URI may carry a static query under the non-`catalog` DCR
+policies. Detaching or
 disabling a URI stops future redirects to it; already issued tokens are
 unaffected. Deleting a referenced URI disables it instead.
 

@@ -152,7 +152,10 @@ authorization-response callbacks (they carry `code`/`state`); `post_logout` URIs
 are bare navigation targets used only by `POST /logout` (`GET /logout` is
 read-only and issues no redirect). Both kinds are matched
 with the same exact-string + RFC 8252 loopback rule, plus the draft-18 §2.3.1
-private-use dot rule (`com.example.app:/` is accepted, `myapp:/` is rejected).
+private-use dot rule (`com.example.app:/` is accepted, `myapp:/` is rejected)
+and the shared `protocol::redirect_repo::validate_registered_redirect_uri`
+shape guard (no whitespace/control characters, userinfo, fragment, or reserved
+authorization-response query parameter; static queries are allowed).
 
 ### client_redirect_uris
 
