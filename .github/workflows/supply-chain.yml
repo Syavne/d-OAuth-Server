@@ -12,11 +12,13 @@
 # tags (X.Y.Z, X.Y, X, `latest`; a pre-release tag gets only X.Y.Z) and a GitHub
 # Release is created.
 # No `sha-<commit>` tag is published: a master push only moves `latest`, and
-# `cleanup` prunes the superseded (now-untagged) manifests right after.
-# Scheduled legs (weekly rebuild, Monday 04:00 UTC): rebuild + rescan + resign
-# (advancing base-image digests). `cleanup` prunes superseded untagged
-# manifests and the legacy `sha-*` tags after every push (plus weekly + manual),
-# keeping `latest` and release tags.
+# `cleanup` prunes superseded (now-untagged) manifests older than 1 day, so a
+# cleanup from an overlapping run cannot delete another run's freshly pushed
+# per-arch digests before its merge. Scheduled legs (weekly rebuild, Monday
+# 04:00 UTC): rebuild + rescan + resign (advancing base-image digests).
+# `cleanup` prunes superseded untagged manifests (older than 1 day) and the
+# legacy `sha-*` tags after every push (plus weekly + manual), keeping `latest`
+# and release tags.
 #
 # The L7 mTLS constraint is DOCUMENTED (docs/DEPLOYMENT.md) and lint-checked
 # here; it is explicitly NOT exercised end-to-end in CI.
@@ -246,9 +248,14 @@ jobs:
     name: cleanup
     needs: [merge]
     # GHCR has no retention and keeps untagged manifests, so every `latest` move
-    # leaves the previous one behind. Delete untagged manifests and the legacy
-    # `sha-*` tags (keeping `latest` and every release tag) after every push;
-    # `needs: [merge]` avoids racing the in-progress per-arch (untagged) pushes.
+    # leaves the previous one behind. Delete untagged manifests older than one
+    # day and the legacy `sha-*` tags (keeping `latest` and every release tag)
+    # after every push. The age guard protects in-progress per-arch digests from
+    # a cleanup running in a still-in-flight run; serializing cleanup jobs avoids
+    # two cleanup passes modifying the same package concurrently.
+    concurrency:
+      group: ghcr-cleanup
+      cancel-in-progress: false
     if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     permissions:
@@ -262,3 +269,4 @@ jobs:
           exclude-tags: latest
           delete-tags: "sha-*"
           delete-untagged: true
+          older-than: 1 day
