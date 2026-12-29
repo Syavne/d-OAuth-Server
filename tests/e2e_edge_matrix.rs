@@ -155,7 +155,7 @@ async fn e2e_private_key_jwt_mint_and_replay() -> Result<(), TestError> {
   let world = World::start(open_rate_limit()).await?;
   let key = AssertionKey::generate("k1")?;
   seed_assertion_client(&world, key.jwks()).await?;
-  let audience = format!("{}/token", world.state.config.issuer);
+  let audience = world.state.config.issuer.clone();
   let assertion = key.mint(CLIENT_ID, &audience, "edge-pkjwt-replay-jti")?;
   let params = [
     ("grant_type", "client_credentials"),

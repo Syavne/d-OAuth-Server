@@ -284,11 +284,18 @@ both classes, and scope and disabled-subject rules are unchanged.
 - For token exchange, the proof must match the subject token's confirmation,
   not merely the caller's.
 - `private_key_jwt` is client authentication only. It produces no confirmation
-  and never satisfies sender constraint. This is deliberate. Its `exp` may lie
-  at most 300 s past `now` (plus clock skew), and the `jti` replay marker is
-  held for the assertion's full remaining validity, so a long-lived assertion
-  cannot be replayed once its marker expires. `RS256`, `PS256`, `ES256`, and
-  `EdDSA` are accepted; `none` and HMAC are rejected.
+  and never satisfies sender constraint. This is deliberate. Per RFC 10070 §4
+  (cited by `-18` §2.4), `aud` must be the issuer identifier as its sole value
+  (a string or one-element array); the token endpoint, empty or multi-element
+  arrays, and non-string values are rejected. Per RFC 10070 §3.2, `typ` accepts
+  `JWT` or `client-authentication+jwt` (case-insensitive ASCII) or an absent
+  `typ`; every other value is rejected. Rollout asymmetry (RFC 10070 §6):
+  clients still sending the token endpoint as `aud` fail authentication after
+  the server upgrade, so update clients before upgrading the server. Its `exp`
+  may lie at most 300 s past `now` (plus clock skew), and the `jti` replay
+  marker is held for the assertion's full remaining validity, so a long-lived
+  assertion cannot be replayed once its marker expires. `RS256`, `PS256`,
+  `ES256`, and `EdDSA` are accepted; `none` and HMAC are rejected.
 - mTLS identity is a client certificate subject DN (`tls_client_auth`) or a
   certificate thumbprint (`self_signed_tls_client_auth`), each unique per the
   partial indexes in the schema.
@@ -551,8 +558,20 @@ configure one as fail-open is a load-time error.
   keeping private-use scheme support is a recorded deviation for MCP (`M-11`,
   [OAUTH.md](OAUTH.md#redirect-uri-matching)), so MCP clients must use only
   `https` or loopback redirect URIs.
+- A registered redirect URI may carry a static query (`-18` §2.3), matched
+  byte-for-byte and retained on success, error, and consent-denial redirects.
+  One shared validator runs at every registration path (CLI upsert/config sync,
+  DCR metadata/registration/management, CIMD document validation) and inside the
+  matcher as fail-closed defense: it rejects userinfo, fragments, and any query
+  parameter whose application/x-www-form-urlencoded-decoded name is an
+  authorization-response parameter (`code`, `state`, `iss`, `error`,
+  `error_description`, `error_uri`; case-sensitive). This closes response
+  parameter collision and ambiguity; static parameters are never normalized or
+  rewritten.
 - The loopback exception covers the literal hosts `127.0.0.1` and `[::1]`
-  unconditionally. The host `localhost` is covered only when
+  unconditionally. It ignores the port only and requires scheme, host, path,
+  and query equality, so a loopback request cannot add or change a static
+  query. The host `localhost` is covered only when
   `allow_localhost_redirect` is set (default off). RFC 8252 §8.3 warns that a
   hostname such as `localhost` is resolution-dependent: `/etc/hosts`, DNS, or
   a search suffix can point it away from the loopback interface, so enabling
@@ -563,6 +582,13 @@ configure one as fail-open is a load-time error.
   page shows the client, the redirect URI, and its hostname (visually
   distinct), warns explicitly for loopback redirects, and lets a user see
   where the authorization code will be delivered before approving.
+- Parameter size limits (`-18` §1.7.1, documented implementation limits, not
+  spec-mandated numbers): `state` is capped at 1024 bytes; at `/authorize` an
+  oversized merged value is a direct `400 invalid_request` page with no
+  `Location` and no echo, and at `/par` it is `invalid_request`. `code` is
+  capped at 256 bytes at `/token` after client authentication and sender-proof
+  verification and before resource validation, hashing, or consume;
+  unauthenticated over-limit requests keep `invalid_client` precedence.
 - PKCE is `S256` only. A verifier cannot be omitted to downgrade.
 - Scope is intersected: `requested ∩ client-registered ∩ user-entitled ∩
   enabled`. Refresh re-checks the current `enabled` catalog, the client's

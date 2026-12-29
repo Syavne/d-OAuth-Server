@@ -139,6 +139,35 @@ While the version stays below `1.0.0`, a minor bump may carry a breaking change.
 
 ### Changed
 
+- OAuth 2.1 `-18` conformance closure (`TODO-01`, `TODO-02`, `TODO-12`,
+  `TODO-13`, `TODO-17`):
+  - `private_key_jwt` assertions require the issuer as their sole `aud` value
+    (RFC 10070 §4; the token endpoint, empty/multi-element arrays, and
+    non-string values are rejected) and accept `typ` `JWT` or
+    `client-authentication+jwt` (case-insensitive ASCII) or an absent `typ`
+    (RFC 10070 §3.2). Rollout asymmetry (RFC 10070 §6): clients still sending
+    the token endpoint as `aud` fail after server upgrade, so update clients
+    before upgrading the server.
+  - Registered redirect URIs may carry a static query, matched byte-for-byte
+    and retained on success, error, and consent-denial redirects; the RFC 8252
+    loopback arm ignores only the port and requires query equality. One shared
+    validator rejects userinfo, fragments, and raw or percent-encoded
+    authorization-response parameter names (`code`, `state`, `iss`, `error`,
+    `error_description`, `error_uri`) in registered queries across CLI upsert,
+    `config sync`, DCR, CIMD, and the matcher; DCR loopback policies accept a
+    static query.
+  - `state` is capped at 1024 bytes and `code` at 256 bytes (documented
+    implementation limits consistent with `-18` §1.7.1). Oversized `state` is a
+    direct 400 `invalid_request` page at `/authorize` (no `Location`, no echo)
+    and `invalid_request` at `/par`; oversized `code` is `invalid_request` at
+    `/token` after client authentication and sender-proof verification, before
+    resource validation, keyed hashing, or consume.
+  - `grant_types_supported` is built from configuration and omits the
+    token-exchange URN while `allow_token_exchange` is false (default).
+  - Conformance record: `C-11`, `C-16`, `C-17`, `C-23`, and `C-30` are
+    `enforced`, the five backlog items are removed, and the guides and source
+    comments describe the new behavior.
+
 - Conformance record updated to OAuth 2.1 `draft-ietf-oauth-v2-1-18`
   (2026-12-11) and the 2026-07-28 MCP re-check: the baseline is pinned to
   `-18`, draft citations in guides and source comments are aligned, and the

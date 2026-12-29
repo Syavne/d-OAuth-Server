@@ -125,8 +125,10 @@ pub struct CodeTokenResponse {
 /// Redeem an authorization code at the token endpoint (RFC 9700 §4.5.3).
 ///
 /// The client is authenticated and its sender proofs verified first, then the
-/// presented resource set is catalog-validated (`invalid_target` while the
-/// code stays live), and only then is the code consumed atomically bound to
+/// presented `code` must fit the 256-byte cap (`invalid_request` before any
+/// validation or consume), the presented resource set is catalog-validated
+/// (`invalid_target` while the code stays live), and only then is the code
+/// consumed atomically bound to
 /// the expected client id, redirect URI, and PKCE challenge: a foreign or
 /// mismatched presentation observes `Mismatched` and the victim record
 /// survives for its legitimate presenter, so a wrong, expired, or
@@ -203,6 +205,13 @@ pub async fn redeem_code(
   // never burns a live code.
   let proofs = fresh_proofs(state, &client, inputs, used_basic).await?;
   require_dpop_binding(&client, &proofs)?;
+
+  // draft-ietf-oauth-v2-1-18 §1.7.1: the code size cap is enforced AFTER
+  // client authentication and sender-proof verification (so unauthenticated
+  // callers keep invalid_client precedence) and BEFORE resource validation,
+  // keyed hashing, or consume. At-cap values continue on the normal lookup
+  // path; oversized values fail closed with invalid_request.
+  crate::protocol::params::check_code_len(inputs.code)?;
 
   // RFC 8707 §2: the presented set is catalog-validated before the consume,
   // so a disabled flag, a non-`https` value, or an unknown/disabled member
@@ -480,7 +489,6 @@ async fn authenticate_confidential(
   client: &client_repo::Client,
   inputs: &CodeGrantInputs<'_>,
 ) -> Result<(), AppError> {
-  let endpoint = client_auth::token_endpoint(state.issuer);
   let request = ClientAuthRequest {
     basic_header: inputs.basic_header,
     client_id: Some(client.client_id.as_str()),
@@ -496,7 +504,7 @@ async fn authenticate_confidential(
     store: state.store,
   };
   let auth_ctx = AuthContext {
-    token_endpoint: endpoint.as_str(),
+    issuer: state.issuer,
     now: OffsetDateTime::from_unix_timestamp(state.now_unix).unwrap_or(OffsetDateTime::UNIX_EPOCH),
     cimd: state.cimd.clone(),
   };
@@ -1884,9 +1892,8 @@ mod tests {
       assertion: None,
       peer_certs: None,
     };
-    let endpoint = crate::protocol::client_auth::token_endpoint(ISSUER);
     let ctx = ParContext {
-      token_endpoint: &endpoint,
+      issuer: ISSUER,
       now: time::OffsetDateTime::now_utc(),
       par_ttl: Duration::from_secs(90),
       allow_localhost_redirect: false,
@@ -2237,5 +2244,114 @@ mod tests {
         "a consumed code must never mint".to_owned(),
       )),
     }
+  }
+
+  /// Documented `code` size cap: unauthenticated over-limit keeps
+  /// `invalid_client` precedence; authenticated over-limit is
+  /// `invalid_request` and burns nothing; at-cap values follow the normal
+  /// lookup (`invalid_grant` for unknown) and a valid server code still
+  /// redeems.
+  #[tokio::test]
+  async fn oauth21_value_cap_code_token() -> TestResult {
+    let mut h = harness().await?;
+    let client_id = unique("code-cap");
+    insert_client(
+      &h,
+      &client_id,
+      TokenEndpointAuthMethod::ClientSecretPost,
+      Some("code-secret"),
+      &[super::GRANT_TYPE_AUTHORIZATION_CODE],
+    )
+    .await?;
+    let issued = issue_code(&mut h, &client_id, CodeClientKind::Confidential, None, &[]).await?;
+    let now = now_unix();
+    let over = "x".repeat(crate::protocol::params::MAX_CODE_BYTES + 1);
+
+    // Unauthenticated over-limit request: client authentication runs first,
+    // so it remains invalid_client.
+    let unauthenticated = CodeGrantInputs {
+      code: over.as_str(),
+      redirect_uri: REDIRECT,
+      code_verifier: Some(VERIFIER),
+      client_id: Some(client_id.as_str()),
+      basic_header: None,
+      body_secret: Some(secret("wrong-secret")),
+      assertion_type: None,
+      assertion: None,
+      dpop_proof: None,
+      peer_certs: None,
+      aud: &[],
+    };
+    match redeem_once(&mut h, &unauthenticated, now).await {
+      Err(error) if error.code() == OAuthErrorCode::InvalidClient => {}
+      Err(other) => {
+        return Err(TestError::Unexpected(format!(
+          "unauthenticated over-limit code must be invalid_client, got {other}"
+        )));
+      }
+      Ok(_) => {
+        return Err(TestError::Unexpected(
+          "unauthenticated over-limit code was accepted".to_owned(),
+        ));
+      }
+    }
+
+    // Authenticated over-limit request: invalid_request before validation or
+    // consume.
+    let over_inputs = CodeGrantInputs {
+      code: over.as_str(),
+      redirect_uri: REDIRECT,
+      code_verifier: Some(VERIFIER),
+      client_id: Some(client_id.as_str()),
+      basic_header: None,
+      body_secret: Some(secret("code-secret")),
+      assertion_type: None,
+      assertion: None,
+      dpop_proof: None,
+      peer_certs: None,
+      aud: &[],
+    };
+    match redeem_once(&mut h, &over_inputs, now).await {
+      Err(error) if error.code() == OAuthErrorCode::InvalidRequest => {}
+      Err(other) => {
+        return Err(TestError::Unexpected(format!(
+          "authenticated over-limit code must be invalid_request, got {other}"
+        )));
+      }
+      Ok(_) => {
+        return Err(TestError::Unexpected(
+          "authenticated over-limit code was accepted".to_owned(),
+        ));
+      }
+    }
+
+    // At-cap unknown code: reaches the normal lookup and fails invalid_grant.
+    let at_cap = "y".repeat(crate::protocol::params::MAX_CODE_BYTES);
+    let at_cap_inputs = CodeGrantInputs {
+      code: at_cap.as_str(),
+      ..inputs_clone(&code_inputs(&issued, &client_id, &[]))
+    };
+    match redeem_once(&mut h, &at_cap_inputs, now).await {
+      Err(error) if is_invalid_grant(&error) => {}
+      Err(other) => {
+        return Err(TestError::Unexpected(format!(
+          "at-cap unknown code must be invalid_grant, got {other}"
+        )));
+      }
+      Ok(_) => {
+        return Err(TestError::Unexpected(
+          "at-cap unknown code was accepted".to_owned(),
+        ));
+      }
+    }
+
+    // The rejected over-limit attempt must not burn the live code.
+    let valid_inputs = code_inputs(&issued, &client_id, &[]);
+    redeem_once(&mut h, &valid_inputs, now)
+      .await
+      .map_err(|error| {
+        TestError::Unexpected(format!("over-limit attempt burned the live code: {error}"))
+      })?;
+    Ok(())
   }
 }

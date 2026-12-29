@@ -72,8 +72,8 @@ pub struct RevokeStores<'a> {
 
 /// Request-scoped authentication and audit inputs for [`revoke_tokens`].
 pub struct RevokeContext<'a> {
-  /// Canonical token endpoint URL used as the `private_key_jwt` audience.
-  pub token_endpoint: &'a str,
+  /// Issuer identifier used as the sole `private_key_jwt` audience.
+  pub issuer: &'a str,
   /// Current time for client-secret expiry enforcement.
   pub now: OffsetDateTime,
   /// CIMD resolution settings for a registration-free fallback; `None` when
@@ -151,7 +151,7 @@ pub async fn revoke_tokens(
       store: stores.store,
     };
     let auth_ctx = AuthContext {
-      token_endpoint: ctx.token_endpoint,
+      issuer: ctx.issuer,
       now: ctx.now,
       cimd: ctx.cimd.clone(),
     };
@@ -415,13 +415,12 @@ pub async fn revoke_handler(
     store: &store,
     service: &service,
   };
-  let token_endpoint = super::client_auth::token_endpoint(&state.config.issuer);
   let request_id = headers
     .get(REQUEST_ID_HEADER)
     .and_then(|value| value.to_str().ok())
     .and_then(RequestId::parse);
   let ctx = RevokeContext {
-    token_endpoint: &token_endpoint,
+    issuer: &state.config.issuer,
     now: state.clock.now(),
     cimd: state
       .config

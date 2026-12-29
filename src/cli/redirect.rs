@@ -179,7 +179,11 @@ async fn list_for_client(context: &Context, client_id: &str) -> Result<(), CliEr
 
 /// Idempotently create a catalog redirect URI, or adopt a legacy plaintext row.
 ///
-/// The write routes through [`redirect_repo::upsert`] with the PII key ring and
+/// The URI first passes the shared
+/// [`crate::protocol::redirect_repo::validate_registered_redirect_uri`] shape
+/// validator (scheme, userinfo, fragment, reserved response query parameter);
+/// a static query is allowed. The write routes through
+/// [`redirect_repo::upsert`] with the PII key ring and
 /// the dual-write flag, so the URI is sealed into `uri_enc` and blind-indexed
 /// into `uri_index`. An already-sealed row is left untouched (`Unchanged`),
 /// which preserves its `description`/`enabled` and keeps `config sync`
@@ -194,13 +198,8 @@ pub async fn upsert(
   description: Option<&str>,
   enabled: bool,
 ) -> Result<Upsert, CliError> {
-  if !crate::protocol::redirect_repo::is_valid_redirect_scheme(uri) {
-    return Err(CliError::Input(
-      "redirect URI private-use scheme must contain reverse-DNS dot notation \
-       (draft-ietf-oauth-v2-1-18 §2.3.1)"
-        .to_owned(),
-    ));
-  }
+  crate::protocol::redirect_repo::validate_registered_redirect_uri(uri)
+    .map_err(|error| CliError::Input(error.to_string()))?;
   let keys = &context.config().keys;
   if find_existing(context, uri, kind)
     .await?

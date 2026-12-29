@@ -1,7 +1,8 @@
 //! Tests for `redirect_uri` matching (RFC 3986 §6.2.1 / RFC 8252 §7.3).
 
 use super::{
-  RedirectDecision, is_valid_redirect_scheme, is_valid_scheme, match_redirect_uri, parse_uri,
+  RedirectDecision, RedirectUriError, is_valid_redirect_scheme, is_valid_scheme,
+  match_redirect_uri, parse_uri, validate_registered_redirect_uri,
 };
 
 #[test]
@@ -141,7 +142,7 @@ fn redirect_uri_localhost_port_variance_is_accepted() {
 
 /// The flag only widens the loopback exception to the exact host
 /// `localhost`; a different host, a suffix confusion, or a request smuggling
-/// userinfo/query/fragment is still rejected.
+/// userinfo/fragment or a query mismatch is still rejected.
 #[test]
 fn redirect_uri_localhost_non_loopback_still_rejected() {
   // A non-loopback host is refused even with the flag on.
@@ -165,7 +166,8 @@ fn redirect_uri_localhost_non_loopback_still_rejected() {
     RedirectDecision::Reject
   );
 
-  // Loopback port variance never excuses a query fragment on the request.
+  // Loopback port variance never excuses a query mismatch, fragment, or
+  // userinfo on the request.
   let registered = ["http://localhost:5173/cb"];
   assert_eq!(
     match_redirect_uri(&registered, "http://localhost:49152/cb?x=1", true),
@@ -180,7 +182,8 @@ fn redirect_uri_localhost_non_loopback_still_rejected() {
     RedirectDecision::Reject
   );
 
-  // A registered URI that smuggles userinfo/query/fragment is never eligible.
+  // A registered URI carrying a query does not match a query-less request
+  // under the loopback arm (query equality is required).
   let registered = ["http://localhost:5173/cb?x=1"];
   assert_eq!(
     match_redirect_uri(&registered, "http://localhost:49152/cb", true),
@@ -189,11 +192,12 @@ fn redirect_uri_localhost_non_loopback_still_rejected() {
 }
 
 #[test]
-fn redirect_uri_registered_query_fragment_userinfo_are_rejected() {
+fn redirect_uri_registered_fragment_userinfo_are_rejected() {
   for registered in [
-    ["https://client.example.test/cb?x=1"],
     ["https://client.example.test/cb#frag"],
     ["https://user@client.example.test/cb"],
+    ["https://client.example.test/cb?code=1"],
+    ["https://client.example.test/cb?%63ode=1"],
   ] {
     let requested = registered[0];
     assert_eq!(
@@ -319,4 +323,126 @@ fn redirect_uri_scheme_grammar_is_rfc3986() {
   assert!(!is_valid_scheme(""));
   assert!(!is_valid_scheme("1http"));
   assert!(!is_valid_scheme("ht!tp"));
+}
+
+/// A registered redirect URI may carry a static query; matching is exact
+/// including the query and the RFC 8252 loopback arm requires query equality.
+#[test]
+fn oauth21_redirect_query_allow_unit() {
+  let registered = ["https://client.example.test/cb?tenant=acme"];
+  assert_eq!(
+    match_redirect_uri(
+      &registered,
+      "https://client.example.test/cb?tenant=acme",
+      false
+    ),
+    RedirectDecision::Exact
+  );
+  assert_eq!(
+    match_redirect_uri(
+      &registered,
+      "https://client.example.test/cb?tenant=other",
+      false
+    ),
+    RedirectDecision::Reject
+  );
+  assert_eq!(
+    match_redirect_uri(&registered, "https://client.example.test/cb", false),
+    RedirectDecision::Reject
+  );
+
+  let loopback = ["http://127.0.0.1:5173/cb?tenant=acme"];
+  assert_eq!(
+    match_redirect_uri(&loopback, "http://127.0.0.1:49152/cb?tenant=acme", false),
+    RedirectDecision::Loopback
+  );
+  assert_eq!(
+    match_redirect_uri(&loopback, "http://127.0.0.1:49152/cb?tenant=other", false),
+    RedirectDecision::Reject
+  );
+  assert_eq!(
+    match_redirect_uri(&loopback, "http://127.0.0.1:49152/cb", false),
+    RedirectDecision::Reject
+  );
+
+  let localhost = ["http://localhost:5173/cb?tenant=acme"];
+  assert_eq!(
+    match_redirect_uri(&localhost, "http://localhost:49152/cb?tenant=acme", true),
+    RedirectDecision::Loopback
+  );
+
+  // A loopback request carrying a query is rejected when the registration
+  // carries none (and vice versa).
+  let no_query = ["http://127.0.0.1:5173/cb"];
+  assert_eq!(
+    match_redirect_uri(&no_query, "http://127.0.0.1:49152/cb?x=1", false),
+    RedirectDecision::Reject
+  );
+}
+
+/// The shared registration validator rejects userinfo, fragments, and
+/// authorization-response parameter names (raw and percent-encoded), while
+/// allowing static query parameters.
+#[test]
+fn oauth21_redirect_query_guard_unit() {
+  for reserved in [
+    "https://client.example.test/cb?code=x",
+    "https://client.example.test/cb?state=x",
+    "https://client.example.test/cb?iss=x",
+    "https://client.example.test/cb?error=x",
+    "https://client.example.test/cb?error_description=x",
+    "https://client.example.test/cb?error_uri=x",
+    "https://client.example.test/cb?foo=1&error_description=x",
+    "https://client.example.test/cb?%63ode=x",
+    "https://client.example.test/cb?%73tate=x",
+    "https://client.example.test/cb?%65rror=x",
+    "https://client.example.test/cb?error%5Fdescription=x",
+    "https://client.example.test/cb?error%5Furi=x",
+    "https://client.example.test/cb?%69ss=x",
+  ] {
+    assert_eq!(
+      validate_registered_redirect_uri(reserved),
+      Err(RedirectUriError::ReservedResponseParameter),
+      "reserved response parameter must be rejected: {reserved}"
+    );
+    assert_eq!(
+      match_redirect_uri(&[reserved], reserved, false),
+      RedirectDecision::Reject,
+      "matcher must fail closed on {reserved}"
+    );
+  }
+
+  for allowed in [
+    "https://client.example.test/cb?tenant=acme",
+    "https://client.example.test/cb?tenant=acme&next=1",
+    "https://client.example.test/cb?Code=x",
+    "http://127.0.0.1:5173/cb?tenant=acme",
+  ] {
+    assert_eq!(
+      validate_registered_redirect_uri(allowed),
+      Ok(()),
+      "static query must be allowed: {allowed}"
+    );
+    assert_eq!(
+      match_redirect_uri(&[allowed], allowed, false),
+      RedirectDecision::Exact,
+      "static query registration must match exactly: {allowed}"
+    );
+  }
+
+  for bad in [
+    "https://client.example.test/cb#frag",
+    "https://user@client.example.test/cb",
+    "myapp:/cb",
+  ] {
+    assert!(
+      validate_registered_redirect_uri(bad).is_err(),
+      "invalid registration shape accepted: {bad}"
+    );
+    assert_eq!(
+      match_redirect_uri(&[bad], bad, false),
+      RedirectDecision::Reject,
+      "matcher must reject invalid registration: {bad}"
+    );
+  }
 }

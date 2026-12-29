@@ -496,7 +496,7 @@ async fn e2e_cimd_private_key_jwt_par_jar_positive() -> Result<(), TestError> {
   };
 
   let code = approve(&browser, STATE).await?;
-  let assertion = key.assertion(KID, URL, &format!("{issuer}/token"), "cimd-jar-jti-1")?;
+  let assertion = key.assertion(KID, URL, &issuer, "cimd-jar-jti-1")?;
   let (status, _, body) = browser
     .world
     .post_form(

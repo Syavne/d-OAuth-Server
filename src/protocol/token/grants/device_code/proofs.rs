@@ -103,7 +103,6 @@ async fn authenticate_confidential(
   client: &crate::db::Client,
   inputs: &DevicePollInputs<'_>,
 ) -> Result<(), DevicePollError> {
-  let endpoint = client_auth::token_endpoint(state.issuer);
   let request = ClientAuthRequest {
     basic_header: inputs.basic_header,
     client_id: Some(client.client_id.as_str()),
@@ -119,7 +118,7 @@ async fn authenticate_confidential(
     store: state.store,
   };
   let auth_ctx = AuthContext {
-    token_endpoint: endpoint.as_str(),
+    issuer: state.issuer,
     now: OffsetDateTime::from_unix_timestamp(state.now_unix).unwrap_or(OffsetDateTime::UNIX_EPOCH),
     cimd: state.cimd.clone(),
   };

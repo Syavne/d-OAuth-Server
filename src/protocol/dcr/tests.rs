@@ -1057,7 +1057,7 @@ fn dcr_register_loopback_shapes() {
   assert!(is_loopback_uri("http://[::1]:8080/cb", false));
   assert!(!is_loopback_uri("https://127.0.0.1/cb", false));
   assert!(!is_loopback_uri("http://localhost/cb", false));
-  assert!(!is_loopback_uri("http://127.0.0.1/cb?x=1", false));
+  assert!(is_loopback_uri("http://127.0.0.1/cb?x=1", false));
   assert!(!is_loopback_uri("http://127.0.0.1/cb#frag", false));
   assert!(!is_loopback_uri("http://user@127.0.0.1/cb", false));
   assert!(!is_loopback_uri("http://192.168.1.1/cb", false));
@@ -1067,7 +1067,7 @@ fn dcr_register_loopback_shapes() {
   assert!(is_loopback_uri("http://localhost/cb", true));
   assert!(is_loopback_uri("http://localhost:5173/cb", true));
   assert!(!is_loopback_uri("http://localhost.evil.example/cb", true));
-  assert!(!is_loopback_uri("http://localhost/cb?x=1", true));
+  assert!(is_loopback_uri("http://localhost/cb?x=1", true));
   assert!(!is_loopback_uri("http://user@localhost/cb", true));
 }
 

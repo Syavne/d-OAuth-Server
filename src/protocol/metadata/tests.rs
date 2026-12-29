@@ -203,6 +203,7 @@ fn metadata_document_matches_snapshot() {
     true,
     true,
     Some(JwtSigningAlg::Es256),
+    false,
   );
   let rendered = serde_json::to_string_pretty(&doc).unwrap_or_default();
   insta::with_settings!({ prepend_module_to_snapshot => false }, {
@@ -212,7 +213,8 @@ fn metadata_document_matches_snapshot() {
 
 #[test]
 fn metadata_never_advertises_plain_or_jwks_uri() {
-  let off = AuthorizationServerMetadata::for_issuer(ISSUER, Vec::new(), None, false, false, None);
+  let off =
+    AuthorizationServerMetadata::for_issuer(ISSUER, Vec::new(), None, false, false, None, false);
   let json = serde_json::to_value(&off).unwrap_or(Value::Null);
 
   assert!(
@@ -239,7 +241,7 @@ fn metadata_never_advertises_plain_or_jwks_uri() {
       .get("grant_types_supported")
       .and_then(Value::as_array)
       .map(Vec::len),
-    Some(5)
+    Some(4)
   );
   assert_eq!(
     json
@@ -264,8 +266,15 @@ fn metadata_never_advertises_plain_or_jwks_uri() {
     (JwtSigningAlg::Es256, "ES256"),
     (JwtSigningAlg::EdDsa, "EdDSA"),
   ] {
-    let on =
-      AuthorizationServerMetadata::for_issuer(ISSUER, Vec::new(), None, false, false, Some(alg));
+    let on = AuthorizationServerMetadata::for_issuer(
+      ISSUER,
+      Vec::new(),
+      None,
+      false,
+      false,
+      Some(alg),
+      false,
+    );
     let json = serde_json::to_value(&on).unwrap_or(Value::Null);
     assert_eq!(
       json.get("jwks_uri").and_then(Value::as_str),
@@ -289,6 +298,7 @@ fn metadata_advertises_ps256_for_client_assertions() {
     false,
     false,
     Some(JwtSigningAlg::Es256),
+    false,
   );
   let json = serde_json::to_value(&doc).unwrap_or(Value::Null);
   assert_eq!(
@@ -678,4 +688,38 @@ fn document_keys(doc: &Value) -> BTreeSet<String> {
     .as_object()
     .map(|members| members.keys().cloned().collect())
     .unwrap_or_default()
+}
+
+/// RFC 8414 §3: `grant_types_supported` includes token exchange only while
+/// `allow_token_exchange` is enabled; the other four grants keep their order.
+#[test]
+fn oauth21_metadata_grant_list_unit() {
+  let blocked =
+    AuthorizationServerMetadata::for_issuer(ISSUER, Vec::new(), None, false, false, None, false);
+  let off = serde_json::to_value(&blocked).unwrap_or(Value::Null);
+  assert_eq!(
+    off.get("grant_types_supported"),
+    Some(&serde_json::json!([
+      "authorization_code",
+      "refresh_token",
+      "client_credentials",
+      "urn:ietf:params:oauth:grant-type:device_code"
+    ])),
+    "disabled token exchange must be omitted with stable order"
+  );
+
+  let enabled =
+    AuthorizationServerMetadata::for_issuer(ISSUER, Vec::new(), None, false, false, None, true);
+  let on = serde_json::to_value(&enabled).unwrap_or(Value::Null);
+  assert_eq!(
+    on.get("grant_types_supported"),
+    Some(&serde_json::json!([
+      "authorization_code",
+      "refresh_token",
+      "client_credentials",
+      "urn:ietf:params:oauth:grant-type:device_code",
+      "urn:ietf:params:oauth:grant-type:token-exchange"
+    ])),
+    "enabled token exchange preserves the five-grant order"
+  );
 }

@@ -211,7 +211,6 @@ struct Dispatch<'a> {
 impl Dispatch<'_> {
   /// Authenticate the token-request client through the shared dispatch.
   async fn authenticate(&mut self) -> Result<client_auth::AuthenticatedClient, AppError> {
-    let endpoint = client_auth::token_endpoint(&self.state.config.issuer);
     let request = ClientAuthRequest {
       basic_header: basic_header(self.headers),
       client_id: self.form.client_id.as_deref(),
@@ -227,7 +226,7 @@ impl Dispatch<'_> {
       store: self.store,
     };
     let ctx = AuthContext {
-      token_endpoint: &endpoint,
+      issuer: &self.state.config.issuer,
       now: self.state.clock.now(),
       cimd: self.cimd.clone(),
     };

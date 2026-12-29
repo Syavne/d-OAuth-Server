@@ -123,7 +123,11 @@ Dynamic registration redirect policy (`dcr_redirect_policy`): `catalog` attaches
 only catalog-registered URIs; `catalog_loopback` additionally upserts RFC 8252
 loopback URIs; `open` additionally upserts any absolute `https` URI with a
 non-empty host and no userinfo, fragment, or whitespace. Loopback URIs are
-always allowed. Under `catalog_loopback` and `open`, the RFC 8252 loopback
+always allowed. Every registered redirect URI, from every entry point, must
+pass the shared shape validation: no userinfo, no fragment, and no query
+parameter whose decoded name is an authorization-response parameter (`code`,
+`state`, `iss`, `error`, `error_description`, `error_uri`); a static query is
+allowed and retained. Under `catalog_loopback` and `open`, the RFC 8252 loopback
 forms include `http://localhost:{port}` only when `allow_localhost_redirect` is
 set; with it off, `http://localhost` is not loopback and is rejected.
 Anything else is `invalid_redirect_uri`.
@@ -179,11 +183,14 @@ A document is accepted only when all of these hold:
   `invalid_request_object` for JAR). An inline `jwks` on a `none` document is
   ignored: that client does not authenticate with a key.
 - `redirect_uris` must be a non-empty array. Each entry is an absolute
-  `http`/`https` URI with a non-empty host and no userinfo, query, or fragment,
-  and no entry may contain `*`. Plaintext `http` is accepted only for an RFC
-  8252 §7.3 loopback host: `127.0.0.1` and `[::1]` always, `localhost` only
-  while `allow_localhost_redirect` is on. The check reuses the registered-client
-  redirect matcher, so the two paths cannot disagree.
+  `http`/`https` URI with a non-empty host, no userinfo, no fragment, and no
+  wildcard `*`; it must pass the shared registered-redirect validation, which
+  also rejects a query parameter whose decoded name is an authorization-response
+  parameter (`code`, `state`, `iss`, `error`, `error_description`,
+  `error_uri`) while allowing a static query. Plaintext `http` is accepted only
+  for an RFC 8252 §7.3 loopback host: `127.0.0.1` and `[::1]` always,
+  `localhost` only while `allow_localhost_redirect` is on. The check reuses the
+  registered-client redirect matcher, so the two paths cannot disagree.
 - `grant_types` is intersected with `{authorization_code, refresh_token}`; when
   absent it defaults to `authorization_code`, and an empty intersection is
   terminal. `response_types` is intersected with `{code}`; absent means
@@ -277,8 +284,10 @@ Caching:
 ## The five grants
 
 The advertised set is `authorization_code`, `refresh_token`,
-`client_credentials`, `urn:ietf:params:oauth:grant-type:device_code`, and
-`urn:ietf:params:oauth:grant-type:token-exchange`. DCR may register only
+`client_credentials`, and
+`urn:ietf:params:oauth:grant-type:device_code`, plus
+`urn:ietf:params:oauth:grant-type:token-exchange` only while
+`allow_token_exchange` is enabled (default off). DCR may register only
 `authorization_code`, `refresh_token`, and `device_code`; `client_credentials`
 is never registered for a dynamically created client.
 
@@ -526,19 +535,29 @@ Reference: RFC 3986 §6.2.1, RFC 8252 §7.3, RFC 9700 §2.1.
 - Matching is exact Simple String Comparison: scheme, host, port, path, and
   query must match byte for byte. There is no decoding, no case folding, and no
   prefix or wildcard match.
-- The one exception is a native-app loopback URI. A registered
-  `http://127.0.0.1` or `http://[::1]` matches the same scheme, host, and path
-  on any port, and the request must carry no userinfo, query, or fragment.
+- A registered redirect URI may carry a static query string (`-18` §2.3). The
+  query is retained on success, error, and consent-denial redirects (they append
+  response parameters with `&`), and matching includes it byte-for-byte. The
+  same shared validator used by CLI upsert/config sync, DCR, and CIMD rejects
+  userinfo, fragments, and any query parameter whose
+  application/x-www-form-urlencoded-decoded name is an authorization-response
+  parameter (`code`, `state`, `iss`, `error`, `error_description`, `error_uri`;
+  case-sensitive). The matcher applies the same validation fail-closed.
+- The one exception to exact matching is a native-app loopback URI. A registered
+  `http://127.0.0.1` or `http://[::1]` matches the same scheme, host, path, and
+  query on any port, and the request must carry no userinfo or fragment. A
+  request query without a matching registered query (or a mismatch) is rejected.
 - `localhost` is a loopback host only when `allow_localhost_redirect` is set
   (default off). With the flag on, a registered `http://localhost:{port}/path`
-  matches the same scheme, host, and path on any port, exactly like the
+  matches the same scheme, host, path, and query on any port, exactly like the
   literal-IP loopback forms; with it off, `http://localhost` is not a loopback
   host and is rejected as a registration and as a request.
 - A private-use URI scheme must contain reverse-DNS dot notation (draft-18
   §2.3.1): `com.example.app:/cb` is accepted, `myapp:/cb` is rejected.
   `https` and the loopback `http` exception are unaffected.
-- A registered URI with userinfo, query, or fragment is never eligible for the
-  loopback exception.
+- Userinfo, a fragment, or a reserved authorization-response query parameter in
+  a registered URI is rejected at registration and is never eligible for a
+  match.
 - MCP profile deviation (`M-11`): MCP's security considerations limit redirect
   URIs to `localhost` or `https`. This server deliberately also accepts
   private-use reverse-DNS schemes for OAuth 2.1 native apps (`C-12`, `C-29`),
@@ -549,8 +568,9 @@ Reference: RFC 3986 §6.2.1, RFC 8252 §7.3, RFC 9700 §2.1.
 
 Before a redirect URI is validated, the server must not redirect anywhere. It
 returns an HTML page with no `Location` header for: absent or unknown
-`client_id`, a JAR/PAR resolution failure, a `client_id` binding mismatch, and a
-missing or unregistered `redirect_uri`. The direct page carries
+`client_id`, a JAR/PAR resolution failure, a `client_id` binding mismatch, an
+oversized `state` value, and a missing or unregistered `redirect_uri`. The
+direct page carries no echo of the oversized `state`. The direct page carries
 `invalid_client` for an unknown or inactive client (draft-18 §4.1.2.1; `C-25`).
 The page carries the error's HTTP
 status: client errors render `400`, a fail-closed Postgres/PII outage
@@ -571,7 +591,7 @@ Errors use the RFC 6749 §5.2 body `{error, error_description}`.
 
 | Code | HTTP | Typical causes |
 | --- | --- | --- |
-| `invalid_request` | 400, or 302 on the `/authorize` error redirect once `client_id` and `redirect_uri` are validated | Missing or duplicated parameter; PAR misuse; JAR misuse. |
+| `invalid_request` | 400, or 302 on the `/authorize` error redirect once `client_id` and `redirect_uri` are validated | Missing or duplicated parameter; PAR misuse; JAR misuse; oversized `state` (direct 400 page at `/authorize`, 400 at `/par`) or `code` (400 at `/token`). |
 | `invalid_client` | 401 with `WWW-Authenticate` for Basic or Bearer, else 400 | Bad client authentication; ambiguous mTLS certificate. |
 | `invalid_grant` | 400 | Unknown, consumed, or foreign code; rotation reuse; PKCE mismatch; proof against the wrong grant; the token request's resource set differing from the code/device set. |
 | `invalid_scope` | 400 | Unknown, disabled, over-registered, or non-entitled scope; refresh widening. |
@@ -596,6 +616,47 @@ The device polling codes `authorization_pending`, `slow_down`, and
 
 The server never fails open on a security path: a dependency outage yields
 `503`, never a silent success.
+
+## Client authentication
+
+Reference: RFC 7523 as updated by RFC 10070, OAuth 2.1 `-18` §2.4, RFC 9700
+§2.5. `private_key_jwt` is accepted alongside the shared-secret, `none`, and
+mTLS methods, with these assertion rules:
+
+- `aud` MUST be the issuer identifier as its sole value: a JSON string equal
+  to the issuer, or a one-element array whose sole element equals the issuer
+  (RFC 10070 §4). The token endpoint, an empty array, a multi-element array
+  (including `[issuer, token_endpoint]`), and non-string values are rejected as
+  `invalid_client`. This applies at every endpoint the shared client-auth
+  dispatch protects (`/token`, `/par`, `/introspect`, `/revoke`,
+  `/device_authorization`).
+- `typ` accepts `JWT` or `client-authentication+jwt` with case-insensitive
+  ASCII comparison, and an absent `typ` (RFC 10070 §3.2). Every other value
+  (`at+jwt`, `JWT2`, an arbitrary string) is rejected.
+- The algorithm allowlist (`RS256`, `PS256`, `ES256`, `EdDSA`), `iss`/`sub ==
+  client_id`, `jku`/`x5u` rejection, `exp`/`iat` bounds, and single-use `jti`
+  replay markers are unchanged. `private_key_jwt` remains authentication only
+  and never satisfies sender constraint.
+
+Rollout asymmetry (RFC 10070 §6): clients that still send the token endpoint as
+`aud` fail authentication after the server upgrade. Update client
+assertions to use the issuer identifier before upgrading the server; there is
+no dual-audience compatibility window.
+
+## Value size limits
+
+Reference: OAuth 2.1 `-18` §1.7.1. The server imposes and documents these
+self-imposed byte caps (they are implementation limits consistent with §1.7.1,
+not spec-mandated numbers):
+
+| Parameter | Cap | Failure behavior |
+| --- | --- | --- |
+| `state` | 1024 bytes | At `/authorize`, enforced on the merged request (query, PAR, or JAR) after client resolution and before redirect-URI matching: an oversized value is a direct `400 invalid_request` page with no `Location` and no value echo. At `/par`, an oversized `state` is `invalid_request`. At-limit values proceed normally. |
+| `code` | 256 bytes | At `/token`, enforced in `redeem_code` after client authentication and sender-proof verification, before resource validation, keyed hashing, or consume: oversized is `invalid_request`. Unauthenticated over-limit requests keep `invalid_client` precedence; at-cap values reach the normal lookup (unknown codes remain `invalid_grant`, valid codes still redeem). |
+
+The caps stay within the 8000-octet request-line guidance in `-18` §1.7.1.
+Other bounds remain in force: form pairs (`MAX_FORM_PAIRS`), `resource` values
+(`MAX_RESOURCE_VALUES`), and scope count/length.
 
 ## Sender constraints
 
@@ -690,8 +751,11 @@ not a bug:
 ## Metadata
 
 `GET /.well-known/oauth-authorization-server` returns the RFC 8414 document.
-The only per-request state-dependent member is `scopes_supported`, read from the
-enabled `scopes` table on every request. The catalog is mutated out of process
+The per-request state-dependent member `scopes_supported` is read from the
+enabled `scopes` table on every request. `grant_types_supported` is built from
+configuration: the token-exchange URN is omitted while `allow_token_exchange` is
+false (default) and included while it is true, with the other four grants in
+stable order. The catalog is mutated out of process
 by the CLI, so a per-request read makes a change visible immediately on every
 replica with no restart. When Postgres is unavailable the endpoint returns `503`
 rather than advertising an unknown list.

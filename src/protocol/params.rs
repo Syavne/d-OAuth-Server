@@ -63,6 +63,55 @@ pub const MAX_FORM_PAIRS: usize = 1024;
 /// `invalid_target` before any catalog lookup.
 pub const MAX_RESOURCE_VALUES: usize = 32;
 
+/// Documented hard cap on the `state` parameter, in bytes.
+///
+/// This is an implementation limit consistent with draft-ietf-oauth-v2-1-18
+/// §1.7.1 (implementations impose their own limits, must not assume received
+/// values fit, and should document them); it is not a spec-mandated number.
+pub const MAX_STATE_BYTES: usize = 1024;
+
+/// Documented hard cap on the `code` parameter at redemption, in bytes.
+///
+/// Like [`MAX_STATE_BYTES`], this is a self-imposed limit consistent with
+/// draft-ietf-oauth-v2-1-18 §1.7.1, not a spec-mandated value.
+pub const MAX_CODE_BYTES: usize = 256;
+
+/// Reject a value whose UTF-8 byte length exceeds `max_bytes` with
+/// `invalid_request`; the description names the parameter without echoing the
+/// value.
+///
+/// # Errors
+///
+/// Returns `invalid_request` when `value.len() > max_bytes`.
+pub(crate) fn ensure_max_bytes(value: &str, max_bytes: usize, name: &str) -> Result<(), AppError> {
+  if value.len() > max_bytes {
+    return Err(AppError::invalid_request(format!(
+      "{name} exceeds {max_bytes} bytes"
+    )));
+  }
+  Ok(())
+}
+
+/// Enforce [`MAX_STATE_BYTES`] on a `state` value (fail-closed
+/// `invalid_request` with no value echo).
+///
+/// # Errors
+///
+/// Returns `invalid_request` when `state` exceeds [`MAX_STATE_BYTES`].
+pub(crate) fn check_state_len(state: &str) -> Result<(), AppError> {
+  ensure_max_bytes(state, MAX_STATE_BYTES, "state")
+}
+
+/// Enforce [`MAX_CODE_BYTES`] on a `code` value (fail-closed
+/// `invalid_request` with no value echo).
+///
+/// # Errors
+///
+/// Returns `invalid_request` when `code` exceeds [`MAX_CODE_BYTES`].
+pub(crate) fn check_code_len(code: &str) -> Result<(), AppError> {
+  ensure_max_bytes(code, MAX_CODE_BYTES, "code")
+}
+
 /// Urlencoded parse failure.
 ///
 /// Decoding itself mirrors `serde_urlencoded` and is infallible (a bare `%`
@@ -88,7 +137,7 @@ impl std::error::Error for ParamsError {}
 /// of failing the parse: a `%` NOT followed by two hex digits stays a
 /// literal `%` (only `%<hex><hex>` decodes), and non-UTF-8 bytes decode
 /// lossily (`U+FFFD` replacement).
-fn decode_component(raw: &str) -> String {
+pub(crate) fn decode_component(raw: &str) -> String {
   let bytes = raw.as_bytes();
   let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
   let mut index = 0;

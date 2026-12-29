@@ -31,10 +31,11 @@ mod browser;
 
 use browser::{
   CLIENT_ID, INVALID_CREDENTIALS, REDIRECT_URI, SCOPE, SESSION_COOKIE, STATE, begin_browser,
-  cookie_value, get_consent, has_query_key, hidden_input, location_of, post_consent, post_login,
-  query_value, totp_now,
+  begin_browser_for, cookie_value, encoded, get_consent, has_query_key, hidden_input, location_of,
+  oauth2_pkce, post_consent, post_login, query_value, totp_now,
 };
-use harness::{TestError, World, ensure, json_body, open_rate_limit};
+use d_oauth::db::TokenEndpointAuthMethod;
+use harness::{TestError, World, attach_redirect, ensure, json_body, open_rate_limit, seed_client};
 
 /// Happy path: the full browser flow issues a code and redeems it for
 /// DPoP-bound tokens; the code is single-use (RFC 6749 §4.1.2: a second
@@ -371,6 +372,100 @@ async fn e2e_flow_consent_deny_redirects_access_denied() -> Result<(), TestError
   ensure(
     !has_query_key(&location, "code"),
     "denial must issue zero codes",
+  )?;
+  Ok(())
+}
+
+/// A registered redirect URI carrying a static query retains that query on
+/// both the success redirect and an error redirect.
+#[tokio::test]
+async fn oauth21_redirect_query_allow_e2e() -> Result<(), TestError> {
+  const QUERY_URI: &str = "http://127.0.0.1:9/cb?tenant=acme";
+  const QUERY_CLIENT_ID: &str = "e2e-flow-query-redirect";
+  let world = World::start(open_rate_limit()).await?;
+  seed_client(
+    &world.pool,
+    &world.state.keys,
+    QUERY_CLIENT_ID,
+    None,
+    &["authorization_code", "refresh_token"],
+    SCOPE,
+    TokenEndpointAuthMethod::None,
+  )
+  .await?;
+  attach_redirect(&world.pool, &world.state.keys, QUERY_CLIENT_ID, QUERY_URI).await?;
+  let browser = begin_browser_for(
+    world,
+    QUERY_CLIENT_ID,
+    QUERY_URI,
+    SCOPE,
+    "flow-query@example.test",
+    "correct-horse-28-query-case",
+  )
+  .await?;
+  let code_2fa = totp_now(&browser.totp_secret).await?;
+  let (status, headers, body) = post_login(&browser, &browser.password.clone(), &code_2fa).await?;
+  ensure(
+    status == reqwest::StatusCode::SEE_OTHER,
+    format!("login must 303 to consent: {status} {body}"),
+  )?;
+  let session = cookie_value(&headers, SESSION_COOKIE)?;
+  let (status, _, body) = get_consent(&browser, &session).await?;
+  ensure(
+    status == reqwest::StatusCode::OK,
+    format!("consent must render: {status} {body}"),
+  )?;
+  let bound = hidden_input(&body, "request_id")?;
+  let consent_csrf = hidden_input(&body, "csrf")?;
+  let (status, headers, _) =
+    post_consent(&browser, &session, &bound, &consent_csrf, "approve").await?;
+  ensure(
+    status == reqwest::StatusCode::SEE_OTHER,
+    format!("consent approval must 303 to the redirect: {status}"),
+  )?;
+  let location = location_of(&headers)?;
+  ensure(
+    location.starts_with(&format!("{QUERY_URI}&")),
+    format!("success redirect must retain the static query and append with &: {location}"),
+  )?;
+  ensure(
+    query_value(&location, "tenant")? == "acme",
+    format!("success redirect widened or dropped the static query: {location}"),
+  )?;
+  ensure(
+    !query_value(&location, "code")?.is_empty(),
+    "success redirect must carry a code",
+  )?;
+
+  // An error after redirect validation uses the same registered target.
+  let (challenge, _verifier) = oauth2_pkce();
+  let path = format!(
+    "/authorize?client_id={}&redirect_uri={}&response_type=code&scope=unknown-scope\
+     &state=err-state&code_challenge={challenge}&code_challenge_method=S256",
+    encoded(QUERY_CLIENT_ID),
+    encoded(QUERY_URI),
+  );
+  let (status, headers, body) = browser.world.get(&path, &[]).await?;
+  ensure(
+    status == reqwest::StatusCode::FOUND,
+    format!("error must redirect after redirect validation: {status} {body}"),
+  )?;
+  let location = location_of(&headers)?;
+  ensure(
+    location.starts_with(&format!("{QUERY_URI}&")),
+    format!("error redirect must retain the static query and append with &: {location}"),
+  )?;
+  ensure(
+    query_value(&location, "tenant")? == "acme",
+    format!("error redirect widened or dropped the static query: {location}"),
+  )?;
+  ensure(
+    query_value(&location, "error")? == "invalid_scope",
+    "error redirect must carry the OAuth error code",
+  )?;
+  ensure(
+    query_value(&location, "state")? == "err-state",
+    "error redirect must echo state",
   )?;
   Ok(())
 }

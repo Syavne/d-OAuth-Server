@@ -50,7 +50,7 @@ struct Harness {
   pool: PgPool,
   conn: RedisConn,
   store: Store,
-  endpoint: String,
+  issuer: String,
   keys: KeyRing,
 }
 
@@ -72,7 +72,7 @@ async fn harness() -> Result<Harness, TestError> {
     pool,
     conn: RedisConn::Single(manager),
     store,
-    endpoint: "https://auth.example.test/token".to_owned(),
+    issuer: "https://auth.example.test".to_owned(),
     keys: KeyRing::from_parts(
       vec![(KeyId::new("v1"), SecretString::from("par-test-pepper"))],
       vec![(KeyId::new("v1"), SecretString::from("par-test-totp"))],
@@ -93,10 +93,10 @@ fn stores_of(h: &mut Harness) -> ParStores<'_> {
   }
 }
 
-/// Request context for the harness endpoint with the plan PAR TTL.
-fn ctx_of(endpoint: &str) -> ParContext<'_> {
+/// Request context for the harness issuer with the plan PAR TTL.
+fn ctx_of(issuer: &str) -> ParContext<'_> {
   ParContext {
-    token_endpoint: endpoint,
+    issuer,
     now: OffsetDateTime::now_utc(),
     par_ttl: Duration::from_secs(90),
     allow_localhost_redirect: false,

@@ -59,7 +59,7 @@ async fn par_push_stores_one_time_record() -> Result<(), TestError> {
   .await?;
   attach_redirect(&h.pool, &h.keys, client_id, redirect_uri).await?;
 
-  let endpoint = h.endpoint.clone();
+  let endpoint = h.issuer.clone();
   let request_uri = push_public(&mut h, &endpoint, client_id, redirect_uri).await?;
   let Some(id) = request_uri.strip_prefix(PAR_REQUEST_URI_PREFIX) else {
     return Err(TestError::Unexpected("missing PAR prefix".to_owned()));
@@ -119,7 +119,7 @@ async fn par_authorize_binds_client_and_rejects_replay() -> Result<(), TestError
   attach_redirect(&h.pool, &h.keys, client_a, redirect_uri).await?;
   attach_redirect(&h.pool, &h.keys, client_b, redirect_uri).await?;
 
-  let endpoint = h.endpoint.clone();
+  let endpoint = h.issuer.clone();
   let request_uri = push_public(&mut h, &endpoint, client_a, redirect_uri).await?;
 
   let issuer = "https://auth.example.test";
@@ -212,7 +212,7 @@ async fn par_foreign_presentation_does_not_consume_victim_record() -> Result<(),
   attach_redirect(&h.pool, &h.keys, client_a, redirect_uri).await?;
   attach_redirect(&h.pool, &h.keys, client_b, redirect_uri).await?;
 
-  let endpoint = h.endpoint.clone();
+  let endpoint = h.issuer.clone();
   let request_uri = push_public(&mut h, &endpoint, client_a, redirect_uri).await?;
   let issuer = "https://auth.example.test";
 

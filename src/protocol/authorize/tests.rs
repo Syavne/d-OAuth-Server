@@ -4,6 +4,7 @@ use std::{collections::HashMap, time::Duration};
 
 use axum::http::{StatusCode, header};
 use base64::Engine as _;
+use http_body_util::BodyExt as _;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use ring::rand::SystemRandom;
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
@@ -1244,7 +1245,7 @@ async fn authorize_rejects_query_resource_beside_par() -> TestResult {
     peer_certs: None,
   };
   let ctx = ParContext {
-    token_endpoint: "https://auth.example.test/token",
+    issuer: "https://auth.example.test",
     now: OffsetDateTime::now_utc(),
     par_ttl: Duration::from_secs(90),
     allow_localhost_redirect: false,
@@ -1348,5 +1349,92 @@ async fn authorize_rejects_query_resource_beside_inline_request() -> TestResult 
       Ok(())
     }
     Err(other) => Err(format!("expected invalid_request_object, got {}", other.code()).into()),
+  }
+}
+
+/// `state` cap at the authorization boundary: at-limit is accepted; one byte
+/// over returns a direct 400 `invalid_request` page with no Location and no
+/// echo of the value.
+#[tokio::test]
+async fn oauth21_value_cap_state_authorize() -> TestResult {
+  let (_db, pool) = migrated_pool().await?;
+  let keys = test_keys()?;
+  provision(&pool, &keys, "authz-state-cap", true).await?;
+  let challenge = challenge_from_verifier(VERIFIER).map_err(|_| "bad fixture verifier")?;
+  let mut conn = offline_redis()?;
+  let store = test_store();
+  let mut params = valid_query("authz-state-cap", &challenge);
+
+  let at_limit = "a".repeat(crate::protocol::params::MAX_STATE_BYTES);
+  params.insert("state".to_owned(), at_limit.clone());
+  let validated = validate(AuthorizeInput {
+    pool: &pool,
+    keys: &keys,
+    conn: &mut conn,
+    store: &store,
+    issuer: ISSUER,
+    allow_localhost_redirect: false,
+    cimd: None,
+    query: &params,
+    resources: Vec::new(),
+    resource_indicators_enabled: false,
+  })
+  .await
+  .map_err(|failure| format!("at-limit state rejected: {}", failure.code()))?;
+  if validated.state.as_deref() != Some(at_limit.as_str()) {
+    return Err("at-limit state was not carried through".into());
+  }
+
+  let marker = "OVERSIZED_STATE_MARKER_";
+  let over = format!(
+    "{marker}{}",
+    "b".repeat(crate::protocol::params::MAX_STATE_BYTES)
+  );
+  params.insert("state".to_owned(), over);
+  match validate(AuthorizeInput {
+    pool: &pool,
+    keys: &keys,
+    conn: &mut conn,
+    store: &store,
+    issuer: ISSUER,
+    allow_localhost_redirect: false,
+    cimd: None,
+    query: &params,
+    resources: Vec::new(),
+    resource_indicators_enabled: false,
+  })
+  .await
+  {
+    Err(AuthorizeFailure::Page(error)) => {
+      if error.code() != OAuthErrorCode::InvalidRequest {
+        return Err(
+          format!(
+            "oversized state must be invalid_request, got {}",
+            error.code()
+          )
+          .into(),
+        );
+      }
+      let response = AuthorizeFailure::Page(error).into_response();
+      if response.status() != StatusCode::BAD_REQUEST {
+        return Err(format!("oversized state must be 400, got {}", response.status()).into());
+      }
+      if response.headers().get(header::LOCATION).is_some() {
+        return Err("oversized state must render a direct page with no Location".into());
+      }
+      let body = response.into_body().collect().await?.to_bytes();
+      if String::from_utf8_lossy(&body).contains(marker) {
+        return Err("oversized state value was echoed in the error page".into());
+      }
+      Ok(())
+    }
+    Err(other) => Err(
+      format!(
+        "oversized state must render a direct page, got {}",
+        other.code()
+      )
+      .into(),
+    ),
+    Ok(_) => Err("oversized state was accepted".into()),
   }
 }

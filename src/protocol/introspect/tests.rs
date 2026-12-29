@@ -862,7 +862,7 @@ async fn test_introspect_after_revoke_endpoint_is_inactive() -> TestResult {
       service: &service,
     };
     let ctx = RevokeContext {
-      token_endpoint: "https://auth.example.test/token",
+      issuer: "https://auth.example.test",
       now: OffsetDateTime::now_utc(),
       cimd: None,
       request_id: Some("req-introspect-revoke"),

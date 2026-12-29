@@ -410,7 +410,6 @@ async fn authenticate_confidential(
   client: &Client,
   inputs: &DeviceHttpInputs<'_>,
 ) -> Result<(), AppError> {
-  let endpoint = client_auth::token_endpoint(ctx.issuer);
   let request = ClientAuthRequest {
     basic_header: inputs.basic_header,
     client_id: Some(client.client_id.as_str()),
@@ -426,7 +425,7 @@ async fn authenticate_confidential(
     store: stores.store,
   };
   let auth_ctx = AuthContext {
-    token_endpoint: endpoint.as_str(),
+    issuer: ctx.issuer,
     now: time::OffsetDateTime::from_unix_timestamp(ctx.now_unix)
       .unwrap_or(time::OffsetDateTime::UNIX_EPOCH),
     // The device-authorization endpoint serves registered clients only: a

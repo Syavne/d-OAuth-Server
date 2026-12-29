@@ -19,9 +19,7 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::{
-  AuthContext, AuthStores, CLIENT_ASSERTION_TYPE_JWT_BEARER, ClientAuthRequest, token_endpoint,
-};
+use super::{AuthContext, AuthStores, CLIENT_ASSERTION_TYPE_JWT_BEARER, ClientAuthRequest};
 use crate::{
   config::DurabilityMode,
   crypto::secret::{Argon2Params, hash_secret},
@@ -57,13 +55,13 @@ enum TestError {
 }
 
 /// Live handles for one dispatch test: Postgres pool, Redis, store layout,
-/// and the canonical token endpoint.
+/// and the issuer identifier.
 struct Harness {
   _db: Lease<Db>,
   pool: PgPool,
   conn: RedisConn,
   store: Store,
-  endpoint: String,
+  issuer: String,
   keys: KeyRing,
 }
 
@@ -87,7 +85,7 @@ async fn harness() -> Result<Harness, TestError> {
     pool,
     conn: RedisConn::Single(manager),
     store,
-    endpoint: token_endpoint("https://auth.example.com"),
+    issuer: "https://auth.example.com".to_owned(),
     keys: KeyRing::from_parts(
       vec![(
         KeyId::new("v1"),
@@ -114,13 +112,13 @@ fn stores_of(h: &mut Harness) -> AuthStores<'_> {
   }
 }
 
-/// Request context for an owned endpoint string.
+/// Request context for an owned issuer string.
 ///
-/// Takes the endpoint by value-reference rather than the harness so callers
+/// Takes the issuer by value-reference rather than the harness so callers
 /// can hold the context alongside a mutable store borrow.
-fn ctx_of(endpoint: &str) -> AuthContext<'_> {
+fn ctx_of(issuer: &str) -> AuthContext<'_> {
   AuthContext {
-    token_endpoint: endpoint,
+    issuer,
     now: OffsetDateTime::now_utc(),
     cimd: None,
   }

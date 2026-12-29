@@ -1,12 +1,14 @@
-//! `private_key_jwt` client authentication (RFC 7521/7523, RFC 9700 §2.5).
+//! `private_key_jwt` client authentication (RFC 7521/7523 as updated by
+//! RFC 10070, RFC 9700 §2.5).
 //!
 //! The assertion is verified against the client's inline `jwks`, or against
 //! `jwks_uri` fetched ONLY through the SSRF guard. Enforced: `alg`
-//! allowlist (`RS256`/`PS256`/`ES256`/`EdDSA`; never `none`/HMAC), `typ`,
-//! `iss` and `sub` equal to `client_id`, `aud` equal to the token endpoint,
-//! `exp` with clock-skew leeway and a bounded lifetime, `exp >= iat` (with
-//! skew) when `iat` is present, and single-use `jti` via the
-//! `oauth:client_assertion_jti:<hash>` replay store, with the marker TTL
+//! allowlist (`RS256`/`PS256`/`ES256`/`EdDSA`; never `none`/HMAC), `typ`
+//! (`JWT`, `client-authentication+jwt`, or absent; case-insensitive), `iss`
+//! and `sub` equal to `client_id`, `aud` equal to the issuer as its sole
+//! value (RFC 10070 §4), `exp` with clock-skew leeway and a bounded lifetime,
+//! `exp >= iat` (with skew) when `iat` is present, and single-use `jti` via
+//! the `oauth:client_assertion_jti:<hash>` replay store, with the marker TTL
 //! derived from the assertion's remaining validity so the marker always
 //! outlives the assertion.
 
@@ -55,16 +57,30 @@ const MAX_JTI_LEN: usize = 256;
 enum Aud {
   /// A single audience value.
   One(String),
-  /// Several audience values; one must be the token endpoint.
+  /// Several audience values; only a one-element array naming the issuer is
+  /// accepted (RFC 10070 §4).
   Many(Vec<String>),
 }
 
 impl Aud {
-  /// Whether `token_endpoint` is among the audiences (exact match only).
-  fn contains(&self, token_endpoint: &str) -> bool {
+  /// Whether `issuer` is the sole audience value (RFC 10070 §4).
+  fn is_sole_issuer(&self, issuer: &str) -> bool {
     match self {
-      Self::One(one) => one == token_endpoint,
-      Self::Many(many) => many.iter().any(|a| a == token_endpoint),
+      Self::One(one) => one == issuer,
+      Self::Many(many) => matches!(many.as_slice(), [only] if only == issuer),
+    }
+  }
+}
+
+/// Whether a JOSE header `typ` is accepted for client authentication.
+///
+/// RFC 10070 §3.2 recommends `client-authentication+jwt` and says an absent
+/// `typ` is not rejected; the historical `JWT` value stays accepted.
+fn typ_accepted(typ: Option<&str>) -> bool {
+  match typ {
+    None => true,
+    Some(value) => {
+      value.eq_ignore_ascii_case("JWT") || value.eq_ignore_ascii_case("client-authentication+jwt")
     }
   }
 }
@@ -76,7 +92,7 @@ struct AssertionClaims {
   iss: String,
   /// Subject: must equal `client_id`.
   sub: String,
-  /// Audience: must contain the token endpoint.
+  /// Audience: must be the issuer as its sole value.
   aud: Aud,
   /// Unique id: single-use via the replay store.
   jti: String,
@@ -123,7 +139,7 @@ pub fn validate_assertion(
   assertion: &str,
   jwks_doc: &serde_json::Value,
   client_id: &str,
-  token_endpoint: &str,
+  issuer: &str,
   now: OffsetDateTime,
 ) -> Result<ValidatedAssertion, AppError> {
   let invalid = AppError::invalid_client_non_basic;
@@ -134,7 +150,7 @@ pub fn validate_assertion(
   if !ALLOWED_ALGS.contains(&header.alg) {
     return Err(invalid());
   }
-  if header.typ.as_deref() != Some("JWT") {
+  if !typ_accepted(header.typ.as_deref()) {
     return Err(invalid());
   }
   // `jku`/`x5u` are fetch directives: never honored (SSRF bypass), so a
@@ -179,7 +195,7 @@ pub fn validate_assertion(
   if claims.iss != client_id || claims.sub != client_id {
     return Err(invalid());
   }
-  if !claims.aud.contains(token_endpoint) {
+  if !claims.aud.is_sole_issuer(issuer) {
     return Err(invalid());
   }
   if claims.jti.is_empty() || claims.jti.len() > MAX_JTI_LEN {
@@ -236,7 +252,7 @@ pub async fn authenticate(
     assertion_str,
     &jwks_doc,
     &client.client_id,
-    ctx.token_endpoint,
+    ctx.issuer,
     ctx.now,
   )?;
   let claimed = dcr::claim_client_assertion_jti(

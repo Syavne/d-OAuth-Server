@@ -2,9 +2,9 @@
 //! transport-contract preservation, and fail-closed resource validation.
 
 use super::{
-  MAX_FORM_PAIRS, MAX_RESOURCE_VALUES, RESOURCE_PARAM, form_pairs, has_duplicate_field,
-  parse_pairs, query_pairs, require_form_content_type, single_valued_map, validate_resources,
-  values_of,
+  MAX_CODE_BYTES, MAX_FORM_PAIRS, MAX_RESOURCE_VALUES, MAX_STATE_BYTES, RESOURCE_PARAM,
+  check_code_len, check_state_len, form_pairs, has_duplicate_field, parse_pairs, query_pairs,
+  require_form_content_type, single_valued_map, validate_resources, values_of,
 };
 use crate::{db::resource_repo, error::OAuthErrorCode};
 
@@ -376,6 +376,50 @@ async fn params_two_catalog_resources_pin_sorted_deduped() -> TestResult {
     ]
   {
     return Err(format!("sorted deduped set broken: {aud:?}").into());
+  }
+  Ok(())
+}
+
+/// Documented `state` cap: 1024 bytes inclusive, over-limit fails closed
+/// with `invalid_request` and no value echo.
+#[test]
+fn oauth21_value_cap_state_unit() -> TestResult {
+  if MAX_STATE_BYTES != 1024 {
+    return Err(format!("MAX_STATE_BYTES must be 1024, got {MAX_STATE_BYTES}").into());
+  }
+  let at_limit = "a".repeat(MAX_STATE_BYTES);
+  check_state_len(&at_limit)?;
+  let over = format!("OVERLIMIT{}", "b".repeat(MAX_STATE_BYTES));
+  match check_state_len(&over) {
+    Err(error) if error.code() == OAuthErrorCode::InvalidRequest => {
+      if error.description().contains("OVERLIMIT") {
+        return Err("oversized state leaked into the error description".into());
+      }
+    }
+    Err(error) => return Err(format!("wrong code for oversized state: {}", error.code()).into()),
+    Ok(_) => return Err("oversized state was accepted".into()),
+  }
+  Ok(())
+}
+
+/// Documented `code` cap: 256 bytes inclusive, over-limit fails closed with
+/// `invalid_request` and no value echo.
+#[test]
+fn oauth21_value_cap_code_unit() -> TestResult {
+  if MAX_CODE_BYTES != 256 {
+    return Err(format!("MAX_CODE_BYTES must be 256, got {MAX_CODE_BYTES}").into());
+  }
+  let at_limit = "a".repeat(MAX_CODE_BYTES);
+  check_code_len(&at_limit)?;
+  let over = format!("OVERLIMIT{}", "b".repeat(MAX_CODE_BYTES));
+  match check_code_len(&over) {
+    Err(error) if error.code() == OAuthErrorCode::InvalidRequest => {
+      if error.description().contains("OVERLIMIT") {
+        return Err("oversized code leaked into the error description".into());
+      }
+    }
+    Err(error) => return Err(format!("wrong code for oversized code: {}", error.code()).into()),
+    Ok(_) => return Err("oversized code was accepted".into()),
   }
   Ok(())
 }

@@ -2,8 +2,8 @@
 //!
 //! `client_secret_basic` (RFC 6749 §2.3.1, 401 + `WWW-Authenticate` on
 //! failure), `client_secret_post`, `none` (public clients only),
-//! `private_key_jwt` (RFC 7523, see [`assertion`]), and `tls_client_auth` /
-//! `self_signed_tls_client_auth` (RFC 8705, matching owned by task 21).
+//! `private_key_jwt` (RFC 7523 as updated by RFC 10070, see [`assertion`]),
+//! and `tls_client_auth` / `self_signed_tls_client_auth` (RFC 8705).
 //!
 //! The caller builds [`ClientAuthRequest`] from the `Authorization` header
 //! and the form body ONLY: a secret taken from the query string must never
@@ -39,9 +39,8 @@ pub const CLIENT_ASSERTION_TYPE_JWT_BEARER: &str =
 
 /// Canonical token endpoint URL for a given issuer.
 ///
-/// `aud` in a `private_key_jwt` assertion must equal exactly this value.
-/// Tasks 31-39 (token handlers) and task 40 (router) must use this helper so
-/// issuance and verification can never disagree.
+/// Used for DPoP `htu` values and endpoint metadata. A `private_key_jwt`
+/// assertion's `aud` is the issuer itself, never this URL (RFC 10070 §4).
 #[must_use]
 pub fn token_endpoint(issuer: &str) -> String {
   format!("{issuer}/token")
@@ -139,8 +138,9 @@ pub struct AuthStores<'a> {
 
 /// Request-scoped authentication inputs.
 pub struct AuthContext<'a> {
-  /// Canonical token endpoint URL (`aud` must equal this exactly).
-  pub token_endpoint: &'a str,
+  /// Issuer identifier (`private_key_jwt` `aud` must equal this as its sole
+  /// value, RFC 10070 §4).
+  pub issuer: &'a str,
   /// Current time for secret-expiry enforcement.
   pub now: OffsetDateTime,
   /// CIMD resolution settings for a registration-free fallback; `None` when

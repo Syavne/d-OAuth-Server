@@ -32,7 +32,7 @@ async fn par_rejects_unauthenticated_client() -> Result<(), TestError> {
   // Unknown client: no authentication possible.
   let params = push_params("par-ghost", redirect_uri);
   let auth = bare_auth("par-ghost");
-  let endpoint = h.endpoint.clone();
+  let endpoint = h.issuer.clone();
   let ctx = ctx_of(&endpoint);
   let mut stores = stores_of(&mut h);
   match push_authorization_request(&mut stores, &ctx, &auth, &params, &[]).await {
@@ -43,7 +43,7 @@ async fn par_rejects_unauthenticated_client() -> Result<(), TestError> {
   // Confidential client presenting no credentials at all.
   let params = push_params(client_id, redirect_uri);
   let auth = bare_auth(client_id);
-  let endpoint = h.endpoint.clone();
+  let endpoint = h.issuer.clone();
   let ctx = ctx_of(&endpoint);
   let mut stores = stores_of(&mut h);
   match push_authorization_request(&mut stores, &ctx, &auth, &params, &[]).await {
@@ -65,7 +65,7 @@ async fn par_rejects_unauthenticated_client() -> Result<(), TestError> {
     assertion: None,
     peer_certs: None,
   };
-  let endpoint = h.endpoint.clone();
+  let endpoint = h.issuer.clone();
   let ctx = ctx_of(&endpoint);
   let mut stores = stores_of(&mut h);
   match push_authorization_request(&mut stores, &ctx, &auth, &params, &[]).await {
@@ -98,7 +98,7 @@ async fn par_rejects_invalid_request_rules() -> Result<(), TestError> {
   let mut params = push_params(client_id, redirect_uri);
   params.remove("response_type");
   let auth = bare_auth(client_id);
-  let endpoint = h.endpoint.clone();
+  let endpoint = h.issuer.clone();
   let ctx = ctx_of(&endpoint);
   let mut stores = stores_of(&mut h);
   match push_authorization_request(&mut stores, &ctx, &auth, &params, &[]).await {
@@ -117,7 +117,7 @@ async fn par_rejects_invalid_request_rules() -> Result<(), TestError> {
     "https://evil.example.test/req.jwt".to_owned(),
   );
   let auth = bare_auth(client_id);
-  let endpoint = h.endpoint.clone();
+  let endpoint = h.issuer.clone();
   let ctx = ctx_of(&endpoint);
   let mut stores = stores_of(&mut h);
   match push_authorization_request(&mut stores, &ctx, &auth, &params, &[]).await {
@@ -133,7 +133,7 @@ async fn par_rejects_invalid_request_rules() -> Result<(), TestError> {
   let mut params = push_params(client_id, "https://evil.example.test/cb");
   params.insert("client_id".to_owned(), client_id.to_owned());
   let auth = bare_auth(client_id);
-  let endpoint = h.endpoint.clone();
+  let endpoint = h.issuer.clone();
   let ctx = ctx_of(&endpoint);
   let mut stores = stores_of(&mut h);
   match push_authorization_request(&mut stores, &ctx, &auth, &params, &[]).await {
@@ -166,7 +166,7 @@ async fn par_redirect_mismatch_rejected() -> Result<(), TestError> {
 
   let params = push_params(client_id, "https://evil.example.test/cb");
   let auth = bare_auth(client_id);
-  let endpoint = h.endpoint.clone();
+  let endpoint = h.issuer.clone();
   let ctx = ctx_of(&endpoint);
   let mut stores = stores_of(&mut h);
   match push_authorization_request(&mut stores, &ctx, &auth, &params, &[]).await {
@@ -183,7 +183,7 @@ async fn par_redirect_mismatch_rejected() -> Result<(), TestError> {
     .await?;
   let params = push_params(client_id, redirect_uri);
   let auth = bare_auth(client_id);
-  let endpoint = h.endpoint.clone();
+  let endpoint = h.issuer.clone();
   let ctx = ctx_of(&endpoint);
   let mut stores = stores_of(&mut h);
   match push_authorization_request(&mut stores, &ctx, &auth, &params, &[]).await {
@@ -229,7 +229,7 @@ async fn par_rejects_unknown_resource() -> Result<(), TestError> {
 
   let params = push_params(client_id, redirect_uri);
   let auth = bare_auth(client_id);
-  let endpoint = h.endpoint.clone();
+  let endpoint = h.issuer.clone();
   let mut ctx = ctx_of(&endpoint);
   ctx.resource_indicators_enabled = true;
 
@@ -331,4 +331,36 @@ async fn par_rejects_unknown_resource() -> Result<(), TestError> {
     )));
   }
   Ok(())
+}
+
+/// An oversized `state` at PAR push fails closed with `invalid_request`.
+#[tokio::test]
+async fn oauth21_value_cap_state_par() -> Result<(), TestError> {
+  let mut h = harness().await?;
+  let client_id = "par-state-cap-client";
+  let redirect_uri = "https://client.example.test/cb";
+  insert_client(
+    &h.pool,
+    &h.keys,
+    client_id,
+    TokenEndpointAuthMethod::None,
+    None,
+  )
+  .await?;
+  attach_redirect(&h.pool, &h.keys, client_id, redirect_uri).await?;
+  let mut params = push_params(client_id, redirect_uri);
+  params.insert(
+    "state".to_owned(),
+    "s".repeat(crate::protocol::params::MAX_STATE_BYTES + 1),
+  );
+  let auth = bare_auth(client_id);
+  let issuer = h.issuer.clone();
+  let ctx = ctx_of(&issuer);
+  let mut stores = stores_of(&mut h);
+  match push_authorization_request(&mut stores, &ctx, &auth, &params, &[]).await {
+    Err(error) => expect_code(&error, OAuthErrorCode::InvalidRequest),
+    Ok(_) => Err(TestError::Unexpected(
+      "oversized PAR state accepted".to_owned(),
+    )),
+  }
 }

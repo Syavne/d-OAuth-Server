@@ -143,8 +143,9 @@ async fn cimd_rejects_special_use_ip() -> TestResult {
   Ok(())
 }
 
-/// Empty, wildcarded, non-http(s), and query-bearing redirect URIs are all
-/// rejected; the strict redirect matcher is the single authority.
+/// Empty, wildcarded, non-http(s), and reserved-response-parameter query
+/// redirect URIs are all rejected; the strict redirect matcher is the single
+/// authority.
 #[test]
 fn cimd_rejects_redirect() -> TestResult {
   let enabled = scopes();
@@ -154,7 +155,7 @@ fn cimd_rejects_redirect() -> TestResult {
     vec!["https://client.example/*"],
     vec!["https://*.client.example/cb"],
     vec!["com.example.app:/cb"],
-    vec!["https://client.example/cb?next=1"],
+    vec!["https://client.example/cb?code=1"],
   ] {
     match expect_err(
       client_id,
@@ -170,6 +171,17 @@ fn cimd_rejects_redirect() -> TestResult {
       }
     }
   }
+  Ok(())
+}
+
+/// A static query on a CIMD redirect URI is allowed (reserved response
+/// parameter names are rejected by the previous test).
+#[test]
+fn cimd_accepts_static_query_redirect() -> TestResult {
+  let enabled = scopes();
+  let client_id = "https://client.example/cimd.json";
+  let value = document_value(client_id, &["https://client.example/cb?tenant=acme"]);
+  expect_ok(client_id, value, &enabled, false)?;
   Ok(())
 }
 

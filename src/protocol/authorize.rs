@@ -2,14 +2,16 @@
 //!
 //! Validation order (RFC 6749 §4.1.2.1, RFC 9700 §4.1.3, RFC 9101 §4,
 //! RFC 9126 §4): resolve PAR/JAR input, `client_id` → client, the JAR/PAR
-//! mandatory rule, `redirect_uri`, `response_type` = `code`, scope, PKCE
-//! (`S256`, required), then `state` passthrough. No code is issued here;
-//! a [`ValidatedRequest`] only authorizes the login/consent stages to run.
+//! mandatory rule, the merged `state` size cap (1024 bytes, `-18` §1.7.1),
+//! `redirect_uri`, `response_type` = `code`, scope, PKCE (`S256`, required),
+//! then `state` passthrough. No code is issued here; a [`ValidatedRequest`]
+//! only authorizes the login/consent stages to run.
 //!
 //! Error-delivery matrix: [`AuthorizeFailure::Page`] (no redirect) only for
-//! an absent/unknown `client_id`, an invalid or unregistered `redirect_uri`,
-//! or a malformed request (including every PAR/JAR resolution failure, which
-//! precedes `redirect_uri` validation and therefore cannot redirect safely).
+//! an absent/unknown `client_id`, an oversized `state`, an invalid or
+//! unregistered `redirect_uri`, or a malformed request (including every
+//! PAR/JAR resolution failure, which precedes `redirect_uri` validation and
+//! therefore cannot redirect safely).
 //! A page renders the error's HTTP status: client errors render 400, a
 //! fail-closed outage (`temporarily_unavailable`, Postgres/PII) renders 503
 //! with `Retry-After`, and a masked internal failure renders 500. Every later
@@ -284,6 +286,14 @@ pub async fn validate(mut input: AuthorizeInput<'_>) -> Result<ValidatedRequest,
     return Err(page(AppError::invalid_request(
       "client_id binding mismatch",
     )));
+  }
+
+  // draft-ietf-oauth-v2-1-18 §1.7.1: enforce the documented state size cap
+  // on the merged request (covers query, PAR, and JAR) after client
+  // resolution and BEFORE redirect-URI matching, so an oversized value is a
+  // direct 400 page with no Location and no echo.
+  if let Some(state) = merged.get("state") {
+    super::params::check_state_len(state).map_err(page)?;
   }
 
   let redirect_uri = present(merged.get("redirect_uri"))

@@ -34,8 +34,7 @@ use crate::error::{AppError, OAuthErrorCode};
 use crate::keys::{KeyId, KeyRing};
 use crate::protocol::authorize::{AuthorizeInput, CimdRequest, validate};
 use crate::protocol::client_auth::{
-  AuthContext, AuthStores, CLIENT_ASSERTION_TYPE_JWT_BEARER, ClientAuthRequest,
-  authenticate_client, token_endpoint,
+  AuthContext, AuthStores, CLIENT_ASSERTION_TYPE_JWT_BEARER, ClientAuthRequest, authenticate_client,
 };
 use crate::protocol::code::{CodeClientKind, CodeIssueRequest, CodeIssuer, IssuedCode};
 use crate::protocol::introspect::{
@@ -110,7 +109,7 @@ struct Harness {
   token_prefix: String,
   ring: KeyRing,
   ttl: TtlConfig,
-  endpoint: String,
+  issuer: String,
 }
 
 async fn harness() -> Result<Harness, TestError> {
@@ -149,7 +148,7 @@ async fn harness() -> Result<Harness, TestError> {
     token_prefix,
     ring,
     ttl: TtlConfig::default(),
-    endpoint: token_endpoint(ISSUER),
+    issuer: ISSUER.to_owned(),
   })
 }
 
@@ -162,9 +161,9 @@ fn auth_stores(h: &mut Harness) -> AuthStores<'_> {
   }
 }
 
-fn auth_ctx_for(endpoint: &str) -> AuthContext<'_> {
+fn auth_ctx_for(issuer: &str) -> AuthContext<'_> {
   AuthContext {
-    token_endpoint: endpoint,
+    issuer,
     now: OffsetDateTime::now_utc(),
     cimd: Some(CimdSettings {
       max_bytes: 5_120,
@@ -418,7 +417,7 @@ async fn token_accepts_cimd_private_key_jwt() -> TestResult {
   )
   .await?;
   let issued = issue_code(&mut h, &url, CodeClientKind::Confidential, false, None).await?;
-  let assertion = key.assertion("doc-key-1", &url, &h.endpoint.clone(), "cimd-jti-accept-1")?;
+  let assertion = key.assertion("doc-key-1", &url, &h.issuer.clone(), "cimd-jti-accept-1")?;
   let tokens = redeem(
     &mut h,
     issued.code.as_str(),
@@ -481,7 +480,7 @@ async fn token_accepts_cimd_jwks_uri_with_cached_jwks() -> TestResult {
   let assertion = key.assertion(
     "jwks-uri-key",
     &url,
-    &h.endpoint.clone(),
+    &h.issuer.clone(),
     "cimd-jti-jwks-uri-1",
   )?;
   let tokens = redeem(
@@ -595,7 +594,7 @@ async fn cimd_jwks_uri_fetch_failure_fails_closed() -> TestResult {
   let assertion = key.assertion(
     "jwks-uri-fail-key",
     &url,
-    &h.endpoint.clone(),
+    &h.issuer.clone(),
     "cimd-jti-jwks-uri-fail-1",
   )?;
   match redeem(
@@ -754,7 +753,7 @@ async fn token_rejects_cimd_secret_method() -> TestResult {
     assertion: None,
     peer_certs: None,
   };
-  let endpoint = h.endpoint.clone();
+  let endpoint = h.issuer.clone();
   let ctx = auth_ctx_for(&endpoint);
   match authenticate_client(&mut auth_stores(&mut h), &ctx, &req).await {
     Err(error) if error.code() == OAuthErrorCode::InvalidClient => Ok(()),
@@ -936,7 +935,7 @@ async fn cimd_client_jar_or_par() -> TestResult {
 
   // PAR: the client authenticates with its assertion and pushes with the
   // document redirect; the returned URN then authorizes.
-  let assertion = key.assertion("doc-key-par", &url, &h.endpoint.clone(), "cimd-jti-par-1")?;
+  let assertion = key.assertion("doc-key-par", &url, &h.issuer.clone(), "cimd-jti-par-1")?;
   let auth = assertion_request(&url, &assertion);
   let mut params = HashMap::from([
     ("client_id".to_owned(), url.clone()),
@@ -947,7 +946,7 @@ async fn cimd_client_jar_or_par() -> TestResult {
     ("code_challenge_method".to_owned(), "S256".to_owned()),
     ("state".to_owned(), "par-state".to_owned()),
   ]);
-  let endpoint = h.endpoint.clone();
+  let endpoint = h.issuer.clone();
   let cimd_request = CimdRequest {
     max_bytes: 5_120,
     timeout: Duration::from_secs(2),
@@ -963,7 +962,7 @@ async fn cimd_client_jar_or_par() -> TestResult {
       store: &h.store,
     };
     let ctx = ParContext {
-      token_endpoint: &endpoint,
+      issuer: &endpoint,
       now: OffsetDateTime::now_utc(),
       par_ttl: Duration::from_secs(90),
       allow_localhost_redirect: false,
@@ -1089,7 +1088,7 @@ async fn cimd_client_can_revoke() -> TestResult {
   let assertion = key.assertion(
     "doc-key-revoke",
     &url,
-    &h.endpoint.clone(),
+    &h.issuer.clone(),
     "cimd-jti-revoke-1",
   )?;
   let tokens = redeem(
@@ -1105,7 +1104,7 @@ async fn cimd_client_can_revoke() -> TestResult {
   let assertion_two = key.assertion(
     "doc-key-revoke",
     &url,
-    &h.endpoint.clone(),
+    &h.issuer.clone(),
     "cimd-jti-revoke-2",
   )?;
   let other = redeem(
@@ -1119,9 +1118,9 @@ async fn cimd_client_can_revoke() -> TestResult {
   .map_err(|error| TestError::Unexpected(format!("second cimd redemption rejected: {error}")))?;
 
   let service = TokenService::new(&h.ttl, &h.ring)?;
-  let endpoint = h.endpoint.clone();
+  let endpoint = h.issuer.clone();
   let ctx = RevokeContext {
-    token_endpoint: &endpoint,
+    issuer: &endpoint,
     now: OffsetDateTime::now_utc(),
     cimd: Some(CimdSettings {
       max_bytes: 5_120,
@@ -1151,7 +1150,7 @@ async fn cimd_client_can_revoke() -> TestResult {
   let assertion_three = key.assertion(
     "doc-key-revoke",
     &url,
-    &h.endpoint.clone(),
+    &h.issuer.clone(),
     "cimd-jti-revoke-3",
   )?;
   let auth = assertion_request(&url, &assertion_three);
@@ -1352,7 +1351,7 @@ async fn cimd_registered_row_wins_over_document() -> TestResult {
     assertion: None,
     peer_certs: None,
   };
-  let endpoint = h.endpoint.clone();
+  let endpoint = h.issuer.clone();
   let ctx = auth_ctx_for(&endpoint);
   let authenticated = authenticate_client(&mut auth_stores(&mut h), &ctx, &req)
     .await
@@ -1395,10 +1394,10 @@ async fn cimd_replayed_assertion_jti_rejected() -> TestResult {
   let assertion = key.assertion(
     "doc-key-replay",
     &url,
-    &h.endpoint.clone(),
+    &h.issuer.clone(),
     "cimd-jti-replay-9",
   )?;
-  let endpoint = h.endpoint.clone();
+  let endpoint = h.issuer.clone();
   let ctx = auth_ctx_for(&endpoint);
   let req = assertion_request(&url, &assertion);
   authenticate_client(&mut auth_stores(&mut h), &ctx, &req)

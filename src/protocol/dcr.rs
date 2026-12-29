@@ -465,11 +465,8 @@ async fn validate_metadata(
     ));
   }
   for uri in &redirect_uris {
-    if !crate::protocol::redirect_repo::is_valid_redirect_scheme(uri) {
-      return Err(AppError::invalid_redirect_uri(
-        "private-use URI scheme must contain reverse-DNS dot notation",
-      ));
-    }
+    crate::protocol::redirect_repo::validate_registered_redirect_uri(uri)
+      .map_err(|error| AppError::invalid_redirect_uri(error.to_string()))?;
   }
 
   Ok(ValidatedRegistration {
@@ -579,8 +576,10 @@ async fn resolve_redirects(
 
 /// Whether `uri` is an RFC 8252 §7.3 loopback URI: plaintext `http` to a
 /// loopback host (`127.0.0.1` or `[::1]` at any port, plus the exact host
-/// `localhost` when `allow_localhost` is set) with no userinfo, query, or
-/// fragment. `localhost` is not loopback otherwise.
+/// `localhost` when `allow_localhost` is set) with no userinfo or fragment.
+/// A static query is permitted here; `validate_metadata` runs the shared
+/// registered-redirect validator, which rejects reserved response parameter
+/// names. `localhost` is not loopback otherwise.
 fn is_loopback_uri(uri: &str, allow_localhost: bool) -> bool {
   let (before_fragment, fragment) = match uri.split_once('#') {
     Some((before, fragment)) => (before, Some(fragment)),
@@ -589,13 +588,9 @@ fn is_loopback_uri(uri: &str, allow_localhost: bool) -> bool {
   if fragment.is_some() {
     return false;
   }
-  let (before_query, query) = match before_fragment.split_once('?') {
-    Some((before, query)) => (before, Some(query)),
-    None => (before_fragment, None),
-  };
-  if query.is_some() {
-    return false;
-  }
+  let before_query = before_fragment
+    .split_once('?')
+    .map_or(before_fragment, |(before, _query)| before);
   let rest = match strip_scheme_prefix(before_query, "http") {
     Some(rest) => rest,
     None => return false,

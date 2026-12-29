@@ -37,7 +37,7 @@ async fn revoke_unauthenticated_request_is_401() -> TestResult {
     service: &service,
   };
   let ctx = RevokeContext {
-    token_endpoint: "https://auth.example.test/token",
+    issuer: "https://auth.example.test",
     now: time::OffsetDateTime::now_utc(),
     cimd: None,
     request_id: Some("req-revoke-test"),
@@ -95,7 +95,7 @@ async fn revoke_missing_token_is_invalid_request() -> TestResult {
     service: &service,
   };
   let ctx = RevokeContext {
-    token_endpoint: "https://auth.example.test/token",
+    issuer: "https://auth.example.test",
     now: time::OffsetDateTime::now_utc(),
     cimd: None,
     request_id: None,

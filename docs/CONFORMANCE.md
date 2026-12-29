@@ -71,10 +71,10 @@ update the checked date in the same commit as any pin change.
 | Spec | Pinned here | Upstream at check date | State | Action trigger |
 | --- | --- | --- | --- | --- |
 | OAuth 2.1 | `draft-ietf-oauth-v2-1-18` | `-18`, 2026-12-11 | WG document, no last call; WG milestone "submit to IESG" is Dec 2026 | Adoption of a new revision, or the first RFC release candidate |
-| JWT client auth | RFC 7523 | **RFC 10070**, Nov 2026, updates 7521/7522/7523/9126 | Published Standards Track; implementation still enforces the RFC 7523 `aud` and `typ` rules | Close TODO-01 and TODO-02; `-18` §1.3 and §2.4 cite RFC 10070 normatively |
+| JWT client auth | RFC 7523 | **RFC 10070**, Nov 2026, updates 7521/7522/7523/9126 | Published Standards Track; implementation enforces the RFC 10070 `aud` (issuer as sole value) and `typ` (`JWT`, `client-authentication+jwt`, or absent) rules | Any RFC 10070 successor revision; `-18` §1.3 and §2.4 cite RFC 10070 normatively |
 | OAuth 2.0 for browser-based apps | RFC 10017 (folded into `-18` §9) | RFC 10017; its requirements are in OAuth 2.1 `-18` §9 | Published | The `-18` §9 text is in-spec, not advisory; enforced at config load |
 | CIMD | `draft-…client-id-metadata-document-03` | `-03`, 2026-11-02 | WG document | Adoption of a new revision |
-| MCP authorization | `2026-07-28` | `2026-07-28` | Current (latest; dynamic client registration is deprecated in this revision) | Any new MCP version; MCP cites an earlier OAuth 2.1 draft and CIMD revision while this server targets `-18` and CIMD `-03` (RFC 10070 client-auth rules remain TODO-01/TODO-02) |
+| MCP authorization | `2026-07-28` | `2026-07-28` | Current (latest; dynamic client registration is deprecated in this revision) | Any new MCP version; MCP cites an earlier OAuth 2.1 draft and CIMD revision while this server targets `-18` and CIMD `-03` |
 | Protected Resource Metadata | RFC 9728 | `draft-mcguinness-oauth-rfc9728bis-02` | Individual draft | Adoption of the bis; see `W-08` |
 
 `-18` changed no endpoint, no wire format, and no grant. Its behavior-relevant
@@ -83,8 +83,8 @@ deltas are the `token68` access-token syntax (`C-36`), the authorization-endpoin
 the PKCE `code_verifier` rule (`C-09`), the refresh-token issuance MUST (`C-38`),
 and the normative reference to RFC 10070 (`C-16`, `C-17`). The rest is
 clarification, editorial alignment, or informative (RFC 10027 in consent
-phishing, the extension list). The remaining behavior-moving deltas come from
-RFC 10070 and CIMD `-03`.
+phishing, the extension list). The RFC 10070 client-authentication deltas are
+enforced (`C-16`, `C-17`); CIMD `-03` remains a gated option.
 
 ## Core OAuth 2.1
 
@@ -94,32 +94,32 @@ RFC 10070 and CIMD `-03`.
 | C-02 | Client-credentials grant | -18 §4.2 | enforced | confidential clients only; issues no refresh token | `token/grants/client_credentials.rs`, `dispatch/grants.rs` | `client_credentials`, `e2e_mtls_grant` | — |
 | C-03 | Refresh-token grant | -18 §4.3, §3.2.3 | enforced | per-client grant registration | `token/grants/refresh_token.rs::refresh`, `token/grants/authorization_code.rs::redeem_code` | `refresh_token`, `e2e_grants` | — |
 | C-04 | Extension grant: device code | -18 §4.4, RFC 8628 | enforced | per-client grant registration | `device.rs`, `token/grants/device_code.rs` | `e2e_device`, `device_code` | — |
-| C-05 | Extension grant: token exchange | -18 §4.4, RFC 8693 | gated | `allow_token_exchange=false` → `invalid_grant` | `token/grants/token_exchange.rs`, `token_exchange_allowlist` | `e2e_token_exchange`, `token_exchange` | TODO-12 |
+| C-05 | Extension grant: token exchange | -18 §4.4, RFC 8693 | gated | `allow_token_exchange=false` → `invalid_grant` | `token/grants/token_exchange.rs`, `token_exchange_allowlist` | `e2e_token_exchange`, `token_exchange` | — |
 | C-06 | Implicit grant | -18 §10.1 | absent | — | no handler in `src/`; `authorize.rs::validate` accepts `code` only | `authorize/tests.rs` (rejection) | — |
 | C-07 | Resource-owner-password grant | -18 §1.8 | absent | — | no `grant_type=password` path; `dispatch_grant` default is `unsupported_grant_type` | `dispatch/tests.rs` | — |
 | C-08 | `response_type` is `code` only | -18 §4.1.1 | enforced | — | `authorize.rs::validate`, `par.rs`, `dcr.rs::validate_metadata` | `par/tests/*`, `dcr/tests.rs` | — |
 | C-09 | PKCE mandatory, `S256` only, no downgrade; `code_verifier` present iff `code_challenge` was sent | -18 §4.1.1, §4.1.3, §7.5.2, RFC 9700 §4.11 | enforced | — | `crypto/pkce.rs::verify_method`, `verify`, `authorize.rs::check_challenge_shape`, `token/grants/authorization_code.rs::redeem_code` | `pkce`, `proptest_pkce`, `authorization_code` | — |
 | C-10 | Redirect URI: exact match, RFC 3986 §6.2.1, loopback port exception | -18 §2.3.1, RFC 8252 §7.3 | enforced | `allow_localhost_redirect=false`; when off `localhost` is rejected (`127.0.0.1`/`[::1]` stay loopback) | `redirect_repo.rs::match_redirect_uri`, `is_loopback_host` | `redirect_repo/tests.rs`, `proptest_redirect` | — |
-| C-11 | Registered redirect URI may carry a query | -18 §2.3.1 | deviation | — | `redirect_repo.rs` skips query-bearing registrations, so they are unreachable; -18 §2.3.1 also forbids response parameters in that query | `redirect_repo/tests.rs` | TODO-13 |
+| C-11 | Registered redirect URI may carry a query | -18 §2.3, §2.3.1 | enforced | — | `redirect_repo.rs::match_redirect_uri`, `redirect_repo.rs::validate_registered_redirect_uri` | `redirect_repo/tests.rs`, `e2e_flow`, `e2e_conformance` | — |
 | C-12 | Private-use reverse-DNS scheme rule | -18 §2.3.1 | enforced | — | `redirect_repo.rs::is_valid_redirect_scheme` | `redirect_repo/tests.rs` | — |
 | C-13 | Bearer credentials in the header, never the query | -18 §1.4.2, §5.1 | enforced | — | `client_auth.rs::ClientAuthRequest` is header+body; `dcr.rs::bearer_token`; no query-token parser exists | `e2e_abuse` | — |
 | C-14 | Client authentication: `none`, `basic` (RFC 7617), `post`, `private_key_jwt`, `tls_client_auth`, `self_signed_tls_client_auth` | -18 §2.4, §3.2.1, RFC 7617 | enforced | per-client method enrollment | `client_auth.rs::authenticate_client`, `db/client_repo/types.rs::TokenEndpointAuthMethod`; a `private_key_jwt` principal is authentication only and never becomes a sender binding — sender constraint comes from `X-03` or `X-04` | `client_auth`, `mtls` | — |
 | C-15 | `client_secret_jwt` | -18 §2.4.2, RFC 10070 §8.2 | absent | — | `TokenEndpointAuthMethod::try_from` rejects it; no symmetric-key assertion path | `cimd/tests.rs` (rejection) | — |
-| C-16 | `private_key_jwt` audience is the issuer, as its sole value | -18 §2.4; RFC 7523 §3 as updated by RFC 10070 §4; RFC 9126 as updated by §5 | deviation | — | `client_auth/assertion.rs` enforces `aud` equals the token endpoint via `Aud::contains`, and every caller passes the token-endpoint URL | `client_auth` assertion tests | TODO-01 |
-| C-17 | `private_key_jwt` accepts `typ: client-authentication+jwt` and an absent `typ` | -18 §2.4; RFC 10070 §3.2 | deviation | — | `client_auth/assertion.rs` rejects any header where `typ != "JWT"` | `client_auth` | TODO-02 |
+| C-16 | `private_key_jwt` audience is the issuer, as its sole value | -18 §2.4; RFC 7523 §3 as updated by RFC 10070 §4; RFC 9126 as updated by §5 | enforced | — | `client_auth/assertion.rs::validate_assertion`, `client_auth/assertion.rs::Aud::is_sole_issuer` | `client_auth`, `e2e_conformance` | — |
+| C-17 | `private_key_jwt` accepts `typ: client-authentication+jwt` and an absent `typ` | -18 §2.4; RFC 7523 §3.2 as updated by RFC 10070 §4; RFC 9126 as updated by §5 | enforced | — | `client_auth/assertion.rs::typ_accepted`, `client_auth/assertion.rs::validate_assertion` | `client_auth`, `e2e_conformance` | — |
 | C-18 | Refresh rotation, reuse detection, family revocation | -18 §4.3.1, RFC 9700 §4.14.2 | enforced | — | `store/tokens.rs::rotate` CAS, `refresh_token.rs::unknown_or_tombstoned`, `store/grants.rs::revoke_by_token_hash` | `proptest_rotation`, `e2e_abuse` | — |
 | C-19 | Refresh may narrow scope, never widen; a narrowed response carries `scope` | -18 §4.3.1, §3.2.3 | enforced | — | `scope.rs::refresh_scopes`, `narrow_on_refresh`; `token/dispatch.rs::TokenResponseBody.scope` is not optional | `refresh_token/tests/scope.rs` | — |
 | C-20 | Scope: unknown value rejected, omitted scope intersects the catalog | -18 §1.4.1, §3.2.2 | enforced | — | `scope.rs::effective_scope`, `ScopeSet::parse`, `config/scope.rs` | `scope_engine`, `proptest_scope`, `e2e_stale_catalog` | — |
 | C-21 | `iss` on every authorization response and error redirect | -18 §7.15.1, RFC 9207 | enforced | — | `code.rs`, `authorize.rs`; `metadata.rs` advertises `authorization_response_iss_parameter_supported` | `e2e_conformance` | — |
 | C-22 | Authorization server metadata at the root well-known path | RFC 8414 | enforced | — | `metadata.rs::metadata`, `routes.rs` mount | `metadata`, snapshot `metadata_document.snap` | — |
-| C-23 | Metadata advertises only what the deployment accepts | RFC 8414 §3 | deviation | `grant_types_supported` always lists the token-exchange URN while `allow_token_exchange=false` | `metadata.rs::GRANT_TYPES_SUPPORTED` | `metadata` | TODO-12 |
+| C-23 | Metadata advertises only what the deployment accepts | RFC 8414 §3 | enforced | `allow_token_exchange=false` omits the token-exchange URN from `grant_types_supported` | `metadata.rs::AuthorizationServerMetadata::for_issuer` | `metadata`, `e2e_conformance` | — |
 | C-24 | Path-inserted metadata URL for an issuer with a path | RFC 8414 §3, MCP discovery | enforced | issuer must be a bare `https` origin; a path is rejected at load (`IssuerHasPath`) | `config/build.rs::parse_issuer`, `routes.rs` | `config` | — |
 | C-25 | OAuth error model, including `invalid_target` and authorization-endpoint `invalid_client` | -18 §3.2.4, §4.1.2.1, §5.3.2, RFC 8707 | enforced | — | `error.rs::OAuthErrorCode`, `status_for`; `protocol/authorize.rs::error_page` | `error`, `authorize/tests.rs`, `params/tests.rs` | — |
 | C-26 | `WWW-Authenticate: Bearer` challenge on a missing or bad token | -18 §5.3.1 (auth-param values are now optional) | enforced | — | `error.rs` status map: Basic → 401 with `WWW-Authenticate: Basic`, Bearer → 401 with `Bearer` | `e2e_abuse`, `dcr` | — |
 | C-27 | Transport security: `https` issuer, TLS listener, `sslmode=verify-full` | -18 §1.5, §7.14 | enforced | `database.require_verify_full=true` by default | `config/build.rs`, `tls.rs`, `mtls/verifier.rs` | `e2e_transport` | — |
 | C-28 | Browser-based application profile | -18 §9, RFC 10017 §5-§6 | enforced | CORS is opt-in: `cors_allowed_origins=[]` installs no CORS layer at all; when origins are configured, load requires `ttl.refresh_secs <= ttl.session_secs` (`RefreshExceedsSession`) | `middleware/security_headers.rs::cors_layer`, `config/build.rs::Config::build`; no token ever appears in an authorization response; refresh tokens rotate | `e2e_transport`, `e2e_abuse`, `config` | — |
 | C-29 | Native-application rules: claimed `https`, loopback, private-use scheme | -18 §8.4 | enforced | — | `redirect_repo.rs::is_valid_redirect_scheme`, `is_loopback_host` | `redirect_repo/tests.rs` | — |
-| C-30 | Value sizes and request-size rejection | -18 §1.7.1 | partial | — | caps exist for form pairs (`params.rs::MAX_FORM_PAIRS`), `resource` values (`MAX_RESOURCE_VALUES`), and scope count/length (`scope.rs::MAX_SCOPE_COUNT`, `MAX_SCOPE_TOTAL_LEN`, `MAX_SCOPE_NAME_LEN`); no length cap is asserted for `state` or `code` | `params/tests.rs` | TODO-17 |
+| C-30 | Value sizes and request-size rejection | -18 §1.7.1 | enforced | — | caps exist for `state` (`params.rs::MAX_STATE_BYTES`), `code` (`params.rs::MAX_CODE_BYTES`), form pairs (`params.rs::MAX_FORM_PAIRS`), `resource` values (`MAX_RESOURCE_VALUES`), and scope count/length (`scope.rs::MAX_SCOPE_COUNT`, `MAX_SCOPE_TOTAL_LEN`, `MAX_SCOPE_NAME_LEN`) | `params/tests.rs`, `authorize/tests.rs`, `par/tests.rs`, `authorization_code` | — |
 | C-31 | Consent content: client name, who registered it, and the scopes | -18 §7.9 | enforced | — | `ui/consent.rs::ConsentView` and `ConsentTemplate` render the client name, scopes, redirect URI, and distinct hostname, plus a loopback warning | `consent` | — |
 | C-32 | `307` preservation on consent POST | -18 §7.5.4 | enforced | — | `ui/consent.rs` | `consent` | — |
 | C-33 | Unregistered clients | -18 §2.5 | enforced | CIMD `cimd_enabled=false`, open registration `allow_open_registration=false` | `client_auth.rs`, `dcr.rs::authorize_caller` | `e2e_dcr`, `e2e_cimd` | — |
@@ -137,7 +137,7 @@ RFC 10070 and CIMD `-03`.
 | X-02 | JWT Secured Authorization Requests | RFC 9101 | enforced | no switch; `alg:none` and non-allowlisted algorithms rejected | `jose/jar/verify.rs`, `jose/jar.rs` | `jar`, `jar_request_uri`, `jose/jar/*` | — |
 | X-03 | DPoP sender-constrained tokens | RFC 9449 | enforced | per-client `dpop_bound_access_tokens`; no global switch; `jti` replay marker with `SET NX`, `iat` window enforced | `jose/dpop.rs::verify_dpop` (constant-time `ath` compare, `jkt` thumbprint), `store/dcr.rs::claim_dpop_jti`, `token/types.rs::resolve_cnf` propagating `cnf.jkt` | `jose/dpop/tests.rs`, `e2e_flow`, `dpop_proof` | TODO-15 |
 | X-04 | Mutual-TLS client auth and certificate binding | RFC 8705 | enforced | per-client enrollment (`tls_client_auth_subject_dn`, `cert_thumbprint`) | `protocol/mtls.rs`, `mtls/select.rs`, `mtls/verifier.rs`; `cnf` carries `x5t#S256`, and a `jkt` binding reports `DPoP` in introspection | `tests/mtls.rs`, `e2e_mtls_grant`, `mtls_cert` | — |
-| X-05 | Token exchange | RFC 8693 | gated | `allow_token_exchange=false`, `token_exchange_allowlist=[]` | `token/grants/token_exchange.rs` | `e2e_token_exchange` | TODO-12 |
+| X-05 | Token exchange | RFC 8693 | gated | `allow_token_exchange=false`, `token_exchange_allowlist=[]` | `token/grants/token_exchange.rs` | `e2e_token_exchange` | — |
 | X-06 | Resource Indicators and audience binding | RFC 8707 | gated | `resource_indicators_enabled=false` → any `resource` is `invalid_target`, never silently dropped | `params.rs::validate_resources`, `db/resource_repo.rs` (exact match only, no wildcard or normalization, uppercase scheme/host not folded), `cli/resource.rs`; the resolved audience is pinned into codes, PAR entries, and device records, refresh may narrow it but never widen it, token exchange rejects the parameter outright, and CIMD persisted state is scoped to `(client_id, resource)` (CIMD -03 §10.12) | `params/tests.rs`, `db/resource_repo/tests.rs`, `e2e_stale_catalog`, `proptest_inputs` | — |
 | X-07 | Token introspection | RFC 7662 | enforced | no switch; ownership-only, `none` auth rejected, live re-check of `users.disabled` and the catalog with no cache | `introspect.rs::introspect` | `introspect/tests.rs`, `e2e_abuse` | TODO-14 |
 | X-08 | Token revocation | RFC 7009 | enforced | no switch; unknown or foreign token is a 200 no-op | `revoke.rs::revoke_tokens` | `revoke/tests/*` | — |
@@ -175,7 +175,7 @@ URI gets `invalid_target` and no useful error.
 | M-07 | Single-use codes, no wildcard or prefix redirect matching | C-01, C-10 | enforced | none |
 | M-08 | Refresh tokens rotated; public-client refresh tokens sender-constrained or one-time-use | C-18, X-03 | enforced | per-client `dpop_bound_access_tokens` to constrain instead of relying on rotation alone |
 | M-09 | Refresh-token lifetime bounded for browser-based clients | C-28 | enforced | none; with `cors_allowed_origins` set, load enforces `ttl.refresh_secs <= ttl.session_secs` |
-| M-10 | MCP cites an earlier OAuth 2.1 draft; this server targets `-18` | Baseline | enforced | none; re-verify the pin on every MCP version change; RFC 10070 client-auth rules remain TODO-01/TODO-02 |
+| M-10 | MCP cites an earlier OAuth 2.1 draft; this server targets `-18` | Baseline | enforced | none; re-verify the pin on every MCP version change |
 | M-11 | Redirect URIs are limited to `localhost` or `https` | C-12, C-29 | deviation | MCP clients must use only `https` or loopback redirect URIs; the server also accepts OAuth 2.1 private-use reverse-DNS schemes for native apps ([OAUTH.md](OAUTH.md#redirect-uri-matching)) |
 | M-12 | Canonical resource URI: accept uppercase scheme/host for robustness (SHOULD) | X-06 | deviation | MCP clients must send the canonical lowercase scheme/host; catalog matching is exact and rejects uppercase ([OAUTH.md](OAUTH.md#resource-indicators-rfc-8707)) |
 
@@ -186,7 +186,7 @@ a `TODO-nn`.
 
 | ID | Draft or item | Promotion trigger |
 | --- | --- | --- |
-| W-01 | `draft-ietf-oauth-security-topics-update-03` (audience injection, COAT, session fixation and BFF) | Audience-injection part is already TODO-01; COAT becomes a TODO when an incremental-authorization deployment is required |
+| W-01 | `draft-ietf-oauth-security-topics-update-03` (audience injection, COAT, session fixation and BFF) | Audience injection is covered by the RFC 10070 `aud` rule (`C-16`); COAT becomes a TODO when an incremental-authorization deployment is required |
 | W-02 | `draft-ietf-oauth-rfc8725bis` (JWT BCP update) | Adoption; applies to JAR and assertions |
 | W-03 | `draft-ietf-oauth-first-party-apps` (`authorization_challenge_endpoint`) | A first-party native-client requirement |
 | W-04 | `draft-ietf-oauth-identity-chaining`, ID-JAG and XAA | A cross-domain token-exchange requirement |
@@ -246,9 +246,9 @@ citation surviving an upstream revision.
   new revision, `C-09` stays `C-09` and only its `Spec` cell changes.
 - `gated` is not a weakness. The default-off posture is the design; the row must
   state the default so a reader knows what a fresh deployment actually does.
-- `deviation` is not a failure. TODO-13 is a decision with two acceptable
-  branches; the branch that says "keep refusing and document it" turns the row
-  into a permanent deviation and closes the TODO.
+- `deviation` is not a failure. A recorded deviation is a decision with two
+  acceptable branches; the branch that says "keep refusing and document it"
+  turns the row into a permanent deviation and closes the backlog item.
 - `partial` rows are the only ones where one requirement has two `open:` ids.
   Split the row instead if the halves would ever have different statuses.
 - This file does not track coverage. A row can be `enforced` with a coverage gap

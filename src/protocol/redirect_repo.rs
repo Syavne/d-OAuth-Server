@@ -4,19 +4,110 @@
 //! character, no normalization) plus the RFC 8252 §7.3 loopback exception:
 //! a registration whose scheme is `http` and whose host is the loopback
 //! literal `127.0.0.1` or `[::1]` matches a request with the same
-//! scheme+host+path and any port. When `allow_localhost` is set (config
+//! scheme+host+path+query and any port. When `allow_localhost` is set (config
 //! `allow_localhost_redirect`), the exact host `localhost` joins that
 //! exception; it is not treated as loopback otherwise.
 //!
-//! Fail-closed: a registered URI carrying userinfo, a query, or a fragment
-//! is never eligible, plaintext `http` to a non-loopback host is refused,
-//! `localhost` is loopback only under the explicit flag, and matching never
-//! falls back to prefix/wildcard/substring comparison. A
-//! [`RedirectDecision::Reject`] means the authorization request MUST fail
-//! without redirecting the user agent.
+//! A registered redirect URI may carry a static query (draft-ietf-oauth-v2-1-18
+//! §2.3) which is retained on redirects and matched byte-for-byte; the query
+//! must not contain an authorization-response parameter name. One shared
+//! validator, [`validate_registered_redirect_uri`], rejects userinfo,
+//! fragments, malformed schemes, and reserved response parameter names for
+//! every registration path and the matcher itself.
+//!
+//! Fail-closed: a registered URI carrying userinfo, a fragment, or a reserved
+//! response parameter in its query is never eligible, plaintext `http` to a
+//! non-loopback host is refused, `localhost` is loopback only under the
+//! explicit flag, and matching never falls back to prefix/wildcard/substring
+//! comparison. A [`RedirectDecision::Reject`] means the authorization request
+//! MUST fail without redirecting the user agent.
 //!
 //! The effective (attached + enabled) set is owned by `db::redirect_repo`;
 //! this module is pure and takes that set as a slice of strings.
+
+/// Authorization-response parameter names that must not appear in a
+/// registered redirect URI's query (draft-ietf-oauth-v2-1-18 §2.3).
+const RESERVED_RESPONSE_PARAMS: [&str; 6] = [
+  "code",
+  "state",
+  "iss",
+  "error",
+  "error_description",
+  "error_uri",
+];
+
+/// Why a redirect URI failed registration-shape validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RedirectUriError {
+  /// The URI lacks a valid scheme or the private-use reverse-DNS dot form.
+  #[error(
+    "redirect URI private-use scheme must contain reverse-DNS dot notation \
+     (draft-ietf-oauth-v2-1-18 §2.3.1)"
+  )]
+  InvalidScheme,
+  /// The URI could not be parsed as an absolute URI.
+  #[error("redirect URI must be an absolute URI")]
+  Malformed,
+  /// The authority carried userinfo.
+  #[error("redirect URI must not contain userinfo")]
+  UserInfo,
+  /// The URI carried a fragment.
+  #[error("redirect URI must not contain a fragment")]
+  Fragment,
+  /// The query named an authorization-response parameter.
+  #[error("redirect URI query must not contain an authorization-response parameter")]
+  ReservedResponseParameter,
+}
+
+/// Validate the shape every registered redirect URI must have.
+///
+/// One shared check for CLI upsert/config sync, DCR metadata validation, CIMD
+/// document validation, and the matcher as fail-closed defense: a valid
+/// scheme (private-use schemes carry reverse-DNS dot notation), no userinfo,
+/// no fragment, and no query parameter whose
+/// application/x-www-form-urlencoded-decoded name is an authorization-response
+/// parameter (`code`, `state`, `iss`, `error`, `error_description`,
+/// `error_uri`; case-sensitive). Static query parameters are preserved and
+/// matched byte-for-byte.
+///
+/// # Errors
+///
+/// Returns the matching [`RedirectUriError`] for the first rejected shape.
+pub fn validate_registered_redirect_uri(uri: &str) -> Result<(), RedirectUriError> {
+  if !is_valid_redirect_scheme(uri) {
+    return Err(RedirectUriError::InvalidScheme);
+  }
+  let Some(parts) = parse_uri(uri) else {
+    return Err(RedirectUriError::Malformed);
+  };
+  if parts.userinfo.is_some() {
+    return Err(RedirectUriError::UserInfo);
+  }
+  if parts.fragment.is_some() {
+    return Err(RedirectUriError::Fragment);
+  }
+  if let Some(query) = parts.query
+    && query_has_reserved_response_param(query)
+  {
+    return Err(RedirectUriError::ReservedResponseParameter);
+  }
+  Ok(())
+}
+
+/// Whether any query parameter name decodes to an authorization-response
+/// parameter name (case-sensitive).
+fn query_has_reserved_response_param(query: &str) -> bool {
+  query
+    .split('&')
+    .filter(|segment| !segment.is_empty())
+    .any(|segment| {
+      let name = segment
+        .split_once('=')
+        .map_or(segment, |(name, _value)| name);
+      let decoded = super::params::decode_component(name);
+      RESERVED_RESPONSE_PARAMS.contains(&decoded.as_str())
+    })
+}
 
 /// The outcome of matching a requested `redirect_uri` against a client's
 /// effective registered set.
@@ -28,7 +119,7 @@ pub enum RedirectDecision {
   /// RFC 8252 §7.3 loopback match: the registered URI is plaintext `http`
   /// to a loopback host (`127.0.0.1`, `[::1]`, or — only under
   /// `allow_localhost` — the exact host `localhost`) and the requested URI
-  /// has the same scheme, host, and path, with the port ignored.
+  /// has the same scheme, host, path, and query, with the port ignored.
   Loopback,
   /// No registered URI is an acceptable match. The request MUST be rejected
   /// without redirecting the user agent.
@@ -44,9 +135,10 @@ pub enum RedirectDecision {
 /// takes precedence over [`RedirectDecision::Loopback`] when several
 /// registrations could apply.
 ///
-/// A requested or registered URI whose private-use scheme lacks reverse-DNS
-/// dot notation (draft-ietf-oauth-v2-1-18 §2.3.1, SHOULD-level) never
-/// matches: the request is rejected without redirecting the user agent.
+/// A requested or registered URI that fails
+/// [`validate_registered_redirect_uri`] never matches: the request is
+/// rejected without redirecting the user agent. Static query components are
+/// part of the exact comparison and the loopback arm requires them to match.
 ///
 /// `allow_localhost` maps to config `allow_localhost_redirect`: when true the
 /// exact host `localhost` is an RFC 8252 §7.3 loopback host; when false it is
@@ -58,7 +150,7 @@ pub fn match_redirect_uri<S: AsRef<str>>(
   requested: &str,
   allow_localhost: bool,
 ) -> RedirectDecision {
-  if !is_valid_redirect_scheme(requested) {
+  if validate_registered_redirect_uri(requested).is_err() {
     return RedirectDecision::Reject;
   }
   let requested_parts = parse_uri(requested);
@@ -66,31 +158,25 @@ pub fn match_redirect_uri<S: AsRef<str>>(
 
   for candidate in registered {
     let candidate = candidate.as_ref();
-    if !is_valid_redirect_scheme(candidate) {
+    if validate_registered_redirect_uri(candidate).is_err() {
       continue;
     }
     let Some(reg) = parse_uri(candidate) else {
       continue;
     };
 
-    // A registration that carries userinfo, a query, or a fragment is
-    // malformed and can never be matched.
-    if reg.userinfo.is_some() || reg.query.is_some() || reg.fragment.is_some() {
-      continue;
-    }
-
     // Plaintext http is only ever acceptable to a loopback host.
     if is_http(reg.scheme) && !is_loopback_host(reg.host, allow_localhost) {
       continue;
     }
 
-    // Exact Simple String Comparison (RFC 3986 §6.2.1).
+    // Exact Simple String Comparison (RFC 3986 §6.2.1), query included.
     if candidate == requested {
       return RedirectDecision::Exact;
     }
 
-    // RFC 8252 §7.3 loopback: ignore the port, require scheme+host+path, and
-    // refuse a request that smuggles userinfo, a query, or a fragment.
+    // RFC 8252 §7.3 loopback: ignore the port, require scheme+host+path+query,
+    // and refuse a request that smuggles userinfo or a fragment.
     if is_http(reg.scheme)
       && is_loopback_host(reg.host, allow_localhost)
       && let Some(req) = requested_parts.as_ref()
@@ -98,8 +184,8 @@ pub fn match_redirect_uri<S: AsRef<str>>(
       && is_loopback_host(req.host, allow_localhost)
       && reg.host == req.host
       && reg.path == req.path
+      && reg.query == req.query
       && req.userinfo.is_none()
-      && req.query.is_none()
       && req.fragment.is_none()
     {
       loopback = true;

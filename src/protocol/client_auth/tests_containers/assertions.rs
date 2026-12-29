@@ -12,7 +12,7 @@ use crate::protocol::client_auth::authenticate_client;
 #[tokio::test]
 async fn client_auth_assertion_wrong_aud_rejected() -> TestResult {
   let mut h = harness().await?;
-  let endpoint = h.endpoint.clone();
+  let endpoint = h.issuer.clone();
   let client_id = "client-auth-ct-wrong-aud";
   let key = ContainerKey::generate("k1")?;
   insert_client(
@@ -36,7 +36,7 @@ async fn client_auth_assertion_wrong_aud_rejected() -> TestResult {
 #[tokio::test]
 async fn client_auth_assertion_replayed_jti_rejected() -> TestResult {
   let mut h = harness().await?;
-  let endpoint = h.endpoint.clone();
+  let endpoint = h.issuer.clone();
   let client_id = "client-auth-ct-replay";
   let key = ContainerKey::generate("k1")?;
   insert_client(
@@ -49,7 +49,7 @@ async fn client_auth_assertion_replayed_jti_rejected() -> TestResult {
     None,
   )
   .await?;
-  let assertion = key.mint(client_id, &h.endpoint, "jti-replay-1")?;
+  let assertion = key.mint(client_id, &h.issuer, "jti-replay-1")?;
   let req = assertion_request(client_id, &assertion);
   authenticate_client(&mut stores_of(&mut h), &ctx_of(&endpoint), &req)
     .await
@@ -64,7 +64,7 @@ async fn client_auth_assertion_replayed_jti_rejected() -> TestResult {
 fn client_auth_assertion_aud_array_membership() -> TestResult {
   let key = ContainerKey::generate("k1")?;
   let client_id = "client-auth-aud-array";
-  let endpoint = crate::protocol::client_auth::token_endpoint("https://auth.example.com");
+  let issuer = "https://auth.example.com";
   let now = time::OffsetDateTime::now_utc();
   let stamp = now.unix_timestamp();
   let mint_with_aud = |aud: serde_json::Value| {
@@ -83,13 +83,20 @@ fn client_auth_assertion_aud_array_membership() -> TestResult {
     )
     .map_err(|error| TestError::Crypto(format!("mint failed: {error}")))
   };
-  let member = mint_with_aud(serde_json::json!([endpoint, "https://other.example.com"]))?;
-  validate_assertion(&member, &key.jwks, client_id, &endpoint, now)
-    .map_err(|error| TestError::Unexpected(format!("array aud rejected: {error}")))?;
-  let outsider = mint_with_aud(serde_json::json!(["https://evil.example.com/token"]))?;
-  if validate_assertion(&outsider, &key.jwks, client_id, &endpoint, now).is_ok() {
+  let sole = mint_with_aud(serde_json::json!([issuer]))?;
+  validate_assertion(&sole, &key.jwks, client_id, issuer, now)
+    .map_err(|error| TestError::Unexpected(format!("single-element aud rejected: {error}")))?;
+  let multi = mint_with_aud(serde_json::json!([issuer, "https://other.example.com"]))?;
+  if validate_assertion(&multi, &key.jwks, client_id, issuer, now).is_ok() {
     return Err(TestError::Unexpected(
-      "array aud without endpoint accepted".to_owned(),
+      "multi-element aud accepted".to_owned(),
+    ));
+  }
+  let token_endpoint = format!("{issuer}/token");
+  let old = mint_with_aud(serde_json::json!([token_endpoint]))?;
+  if validate_assertion(&old, &key.jwks, client_id, issuer, now).is_ok() {
+    return Err(TestError::Unexpected(
+      "token-endpoint audience accepted".to_owned(),
     ));
   }
   Ok(())
@@ -98,7 +105,7 @@ fn client_auth_assertion_aud_array_membership() -> TestResult {
 #[tokio::test]
 async fn client_auth_jwks_uri_private_ip_rejected() -> TestResult {
   let mut h = harness().await?;
-  let endpoint = h.endpoint.clone();
+  let endpoint = h.issuer.clone();
   let client_id = "client-auth-ct-ssrf";
   insert_client(
     &h.pool,
@@ -123,7 +130,7 @@ async fn client_auth_jwks_uri_private_ip_rejected() -> TestResult {
 #[tokio::test]
 async fn private_key_jwt_jwks_uri_fetch() -> TestResult {
   let mut h = harness().await?;
-  let endpoint = h.endpoint.clone();
+  let endpoint = h.issuer.clone();
   let client_id = "client-auth-ct-jwks-fetch";
   insert_client(
     &h.pool,

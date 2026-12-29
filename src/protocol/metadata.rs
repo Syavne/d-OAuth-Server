@@ -17,6 +17,9 @@
 //! an algorithm the signer would not honor. There is no RSA branch: the
 //! signer produces `ES256` or `EdDSA` only.
 //!
+//! `grant_types_supported` is built from configuration: token exchange
+//! (RFC 8693) is advertised only while `allow_token_exchange` is on.
+//!
 //! `code_challenge_methods_supported` advertises `S256` only; `plain` is
 //! never offered.
 
@@ -25,14 +28,18 @@ use serde::Serialize;
 
 use crate::{config::JwtSigningAlg, db::scope_repo, error::AppError, state::AppState};
 
-/// The five grant types this server supports (RFC 6749, RFC 8628, RFC 8693).
-pub const GRANT_TYPES_SUPPORTED: [&str; 5] = [
+/// The four baseline grant types this server always supports (RFC 6749,
+/// RFC 8628).
+const BASE_GRANT_TYPES: [&str; 4] = [
   "authorization_code",
   "refresh_token",
   "client_credentials",
   "urn:ietf:params:oauth:grant-type:device_code",
-  "urn:ietf:params:oauth:grant-type:token-exchange",
 ];
+
+/// Optional token-exchange grant type (RFC 8693), advertised only while
+/// `allow_token_exchange` is enabled.
+const TOKEN_EXCHANGE_GRANT: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
 
 /// Client-authentication methods accepted at the token endpoint.
 ///
@@ -90,8 +97,8 @@ pub struct AuthorizationServerMetadata {
   pub device_authorization_endpoint: String,
   /// Response types supported (code only).
   pub response_types_supported: [&'static str; 1],
-  /// Grant types supported.
-  pub grant_types_supported: [&'static str; 5],
+  /// Grant types supported (token exchange only while enabled).
+  pub grant_types_supported: Vec<&'static str>,
   /// Token-endpoint client-authentication methods.
   pub token_endpoint_auth_methods_supported: [&'static str; 6],
   /// Signing algorithms for `private_key_jwt` client assertions.
@@ -164,10 +171,15 @@ impl AuthorizationServerMetadata {
     resource_indicators_supported: bool,
     client_id_metadata_document_supported: bool,
     jwt_signing_alg: Option<JwtSigningAlg>,
+    token_exchange_enabled: bool,
   ) -> Self {
     let jwks_uri = jwt_signing_alg.map(|_| endpoint(issuer, "/jwks.json"));
     let access_token_signing_alg_values_supported =
       jwt_signing_alg.map(|alg| vec![alg.as_str().to_owned()]);
+    let mut grant_types_supported: Vec<&'static str> = BASE_GRANT_TYPES.to_vec();
+    if token_exchange_enabled {
+      grant_types_supported.push(TOKEN_EXCHANGE_GRANT);
+    }
     Self {
       issuer: issuer.to_owned(),
       authorization_endpoint: endpoint(issuer, "/authorize"),
@@ -178,7 +190,7 @@ impl AuthorizationServerMetadata {
       pushed_authorization_request_endpoint: endpoint(issuer, "/par"),
       device_authorization_endpoint: endpoint(issuer, "/device_authorization"),
       response_types_supported: ["code"],
-      grant_types_supported: GRANT_TYPES_SUPPORTED,
+      grant_types_supported,
       token_endpoint_auth_methods_supported: TOKEN_AUTH_METHODS,
       token_endpoint_auth_signing_alg_values_supported: CLIENT_ASSERTION_SIGNING_ALG_VALUES,
       introspection_endpoint_auth_methods_supported: INTROSPECTION_AUTH_METHODS,
@@ -228,6 +240,7 @@ pub async fn metadata(
     state.config.resource_indicators_enabled,
     state.config.cimd_enabled,
     jwt_signing_alg,
+    state.config.allow_token_exchange,
   )))
 }
 

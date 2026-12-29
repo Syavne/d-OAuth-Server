@@ -28,7 +28,7 @@ fuzz_target!(|data: &[u8]| {
     return;
   };
   let mut lines = text.split('\n');
-  let (Some(assertion), Some(jwks_text), Some(client_id), Some(token_endpoint)) =
+  let (Some(assertion), Some(jwks_text), Some(client_id), Some(issuer)) =
     (lines.next(), lines.next(), lines.next(), lines.next())
   else {
     return;
@@ -37,5 +37,5 @@ fuzz_target!(|data: &[u8]| {
     return;
   };
   let _ = unverified_iss(assertion);
-  let _ = validate_assertion(assertion, &jwks_doc, client_id, token_endpoint, now());
+  let _ = validate_assertion(assertion, &jwks_doc, client_id, issuer, now());
 });

@@ -1195,9 +1195,13 @@ fn cache_backend(error: redis::RedisError) -> CimdError {
 }
 
 /// Redirect URIs are `https`, or plaintext `http` only for an RFC 8252 §7.3
-/// loopback host. The loopback decision (including `localhost` behind
-/// `allow_localhost`) reuses [`redirect_repo::match_redirect_uri`] so CIMD and
-/// registered clients can never disagree. Wildcards are rejected outright.
+/// loopback host. Every entry first passes the shared
+/// [`redirect_repo::validate_registered_redirect_uri`] shape check (no
+/// userinfo, fragment, or reserved authorization-response query parameter; a
+/// static query is allowed). The loopback decision (including `localhost`
+/// behind `allow_localhost`) reuses [`redirect_repo::match_redirect_uri`] so
+/// CIMD and registered clients can never disagree. Wildcards are rejected
+/// outright.
 fn validate_redirect_uris(uris: &[String], allow_localhost: bool) -> Result<(), CimdError> {
   if uris.is_empty() {
     return Err(CimdError::InvalidRedirectUri);
@@ -1206,6 +1210,8 @@ fn validate_redirect_uris(uris: &[String], allow_localhost: bool) -> Result<(), 
     if uri.contains('*') {
       return Err(CimdError::InvalidRedirectUri);
     }
+    redirect_repo::validate_registered_redirect_uri(uri)
+      .map_err(|_| CimdError::InvalidRedirectUri)?;
     let parsed = reqwest::Url::parse(uri).map_err(|_| CimdError::InvalidRedirectUri)?;
     if !matches!(parsed.scheme(), "https" | "http")
       || parsed.host_str().is_none_or(str::is_empty)

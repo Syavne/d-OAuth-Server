@@ -455,7 +455,6 @@ async fn authenticate(
   ctx: &IntrospectContext<'_>,
   inputs: &IntrospectHttpInputs<'_>,
 ) -> Result<Client, AppError> {
-  let endpoint = client_auth::token_endpoint(ctx.issuer);
   let now = OffsetDateTime::from_unix_timestamp(ctx.now_unix).unwrap_or(OffsetDateTime::UNIX_EPOCH);
   let request = ClientAuthRequest {
     basic_header: inputs.basic_header,
@@ -472,7 +471,7 @@ async fn authenticate(
     store: stores.store,
   };
   let auth_ctx = AuthContext {
-    token_endpoint: &endpoint,
+    issuer: ctx.issuer,
     now,
     cimd: ctx.cimd.clone(),
   };

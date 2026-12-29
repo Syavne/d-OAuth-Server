@@ -173,7 +173,7 @@ fn client_auth_token_endpoint_derives_from_issuer() -> TestResult {
 fn client_auth_assertion_valid() -> TestResult {
   let key = TestKey::generate("k1")?;
   let client_id = "client-auth-valid";
-  let aud = token_endpoint("https://auth.example.com");
+  let aud = "https://auth.example.com".to_owned();
   let token = mint(&key, client_id, &aud, Header::new(Algorithm::EdDSA), 0)?;
   let now = OffsetDateTime::now_utc();
   let validated = validate_assertion(&token, &key.jwks, client_id, &aud, now)
@@ -191,7 +191,7 @@ fn client_auth_assertion_valid() -> TestResult {
 fn client_auth_assertion_wrong_aud_rejected() -> TestResult {
   let key = TestKey::generate("k1")?;
   let client_id = "client-auth-aud";
-  let aud = token_endpoint("https://auth.example.com");
+  let aud = "https://auth.example.com".to_owned();
   let token = mint(
     &key,
     client_id,
@@ -209,7 +209,7 @@ fn client_auth_assertion_wrong_aud_rejected() -> TestResult {
 #[test]
 fn client_auth_assertion_wrong_iss_rejected() -> TestResult {
   let key = TestKey::generate("k1")?;
-  let aud = token_endpoint("https://auth.example.com");
+  let aud = "https://auth.example.com".to_owned();
   let token = mint(&key, "other-client", &aud, Header::new(Algorithm::EdDSA), 0)?;
   let now = OffsetDateTime::now_utc();
   if validate_assertion(&token, &key.jwks, "client-auth-iss", &aud, now).is_ok() {
@@ -219,17 +219,16 @@ fn client_auth_assertion_wrong_iss_rejected() -> TestResult {
 }
 
 #[test]
-fn client_auth_assertion_missing_typ_rejected() -> TestResult {
+fn client_auth_assertion_missing_typ_accepted() -> TestResult {
   let key = TestKey::generate("k1")?;
   let client_id = "client-auth-typ";
-  let aud = token_endpoint("https://auth.example.com");
+  let aud = "https://auth.example.com".to_owned();
   let mut header = Header::new(Algorithm::EdDSA);
   header.typ = None;
   let token = mint(&key, client_id, &aud, header, 0)?;
   let now = OffsetDateTime::now_utc();
-  if validate_assertion(&token, &key.jwks, client_id, &aud, now).is_ok() {
-    return Err(TestError::Unexpected("missing typ accepted".to_owned()));
-  }
+  validate_assertion(&token, &key.jwks, client_id, &aud, now)
+    .map_err(|error| TestError::Unexpected(format!("missing typ rejected: {error}")))?;
   Ok(())
 }
 
@@ -237,7 +236,7 @@ fn client_auth_assertion_missing_typ_rejected() -> TestResult {
 fn client_auth_assertion_unsigned_rejected() -> TestResult {
   let key = TestKey::generate("k1")?;
   let client_id = "client-auth-none";
-  let aud = token_endpoint("https://auth.example.com");
+  let aud = "https://auth.example.com".to_owned();
   let now = OffsetDateTime::now_utc().unix_timestamp();
   let header =
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(r#"{"alg":"none","typ":"JWT"}"#);
@@ -268,7 +267,7 @@ fn client_auth_assertion_hmac_rejected() -> TestResult {
 
   let key = TestKey::generate("k1")?;
   let client_id = "client-auth-hs";
-  let aud = token_endpoint("https://auth.example.com");
+  let aud = "https://auth.example.com".to_owned();
   let now = OffsetDateTime::now_utc().unix_timestamp();
   let claims = TestClaims {
     iss: client_id.to_owned(),
@@ -303,7 +302,7 @@ fn client_auth_assertion_hmac_rejected() -> TestResult {
 fn client_auth_assertion_expired_rejected() -> TestResult {
   let key = TestKey::generate("k1")?;
   let client_id = "client-auth-exp";
-  let aud = token_endpoint("https://auth.example.com");
+  let aud = "https://auth.example.com".to_owned();
   let token = mint(&key, client_id, &aud, Header::new(Algorithm::EdDSA), -600)?;
   let now = OffsetDateTime::now_utc();
   if validate_assertion(&token, &key.jwks, client_id, &aud, now).is_ok() {
@@ -318,7 +317,7 @@ fn client_auth_assertion_expired_rejected() -> TestResult {
 fn client_auth_assertion_long_exp_rejected() -> TestResult {
   let key = TestKey::generate("k1")?;
   let client_id = "client-auth-long-exp";
-  let aud = token_endpoint("https://auth.example.com");
+  let aud = "https://auth.example.com".to_owned();
   let now = OffsetDateTime::now_utc();
   let now_secs = now.unix_timestamp();
   let token = mint_at(
@@ -339,7 +338,7 @@ fn client_auth_assertion_long_exp_rejected() -> TestResult {
 fn client_auth_assertion_exp_before_iat_rejected() -> TestResult {
   let key = TestKey::generate("k1")?;
   let client_id = "client-auth-neg-lifetime";
-  let aud = token_endpoint("https://auth.example.com");
+  let aud = "https://auth.example.com".to_owned();
   let now = OffsetDateTime::now_utc();
   let now_secs = now.unix_timestamp();
   let token = mint_at(
@@ -360,7 +359,7 @@ fn client_auth_assertion_exp_before_iat_rejected() -> TestResult {
 fn client_auth_assertion_short_exp_accepted() -> TestResult {
   let key = TestKey::generate("k1")?;
   let client_id = "client-auth-short-exp";
-  let aud = token_endpoint("https://auth.example.com");
+  let aud = "https://auth.example.com".to_owned();
   let now = OffsetDateTime::now_utc();
   let now_secs = now.unix_timestamp();
   let token = mint_at(
@@ -380,7 +379,7 @@ fn client_auth_assertion_short_exp_accepted() -> TestResult {
 fn client_auth_assertion_jti_ttl_matches_remaining_validity() -> TestResult {
   let key = TestKey::generate("k1")?;
   let client_id = "client-auth-ttl";
-  let aud = token_endpoint("https://auth.example.com");
+  let aud = "https://auth.example.com".to_owned();
   let now_secs = OffsetDateTime::now_utc().unix_timestamp();
   let now = OffsetDateTime::from_unix_timestamp(now_secs)
     .map_err(|error| TestError::Unexpected(format!("bad test timestamp: {error}")))?;
@@ -407,7 +406,7 @@ fn client_auth_assertion_jti_ttl_matches_remaining_validity() -> TestResult {
 fn client_auth_assertion_jti_ttl_bounded_by_cap() -> TestResult {
   let key = TestKey::generate("k1")?;
   let client_id = "client-auth-ttl-cap";
-  let aud = token_endpoint("https://auth.example.com");
+  let aud = "https://auth.example.com".to_owned();
   let now_secs = OffsetDateTime::now_utc().unix_timestamp();
   let now = OffsetDateTime::from_unix_timestamp(now_secs)
     .map_err(|error| TestError::Unexpected(format!("bad test timestamp: {error}")))?;
@@ -466,6 +465,107 @@ fn client_auth_jwks_uri_private_ip_rejected_by_guard() -> TestResult {
     return Err(TestError::Unexpected(
       "policy pass expected; target block happens at DNS step".to_owned(),
     ));
+  }
+  Ok(())
+}
+
+/// Mint a signed assertion with an arbitrary `aud` JSON value and header.
+fn mint_raw(
+  key: &TestKey,
+  client_id: &str,
+  aud: serde_json::Value,
+  header: Header,
+) -> Result<String, TestError> {
+  let now = OffsetDateTime::now_utc().unix_timestamp();
+  let claims = serde_json::json!({
+    "iss": client_id,
+    "sub": client_id,
+    "aud": aud,
+    "jti": "jti-raw-1",
+    "exp": now + 300,
+    "iat": now,
+  });
+  encode(&header, &claims, &key.encoding)
+    .map_err(|error| TestError::Crypto(format!("mint failed: {error}")))
+}
+
+/// RFC 10070 §4: the issuer must be the sole `aud` value.
+#[test]
+fn oauth21_pkjwt_aud_unit() -> TestResult {
+  let key = TestKey::generate("k1")?;
+  let client_id = "client-oauth21-aud";
+  let issuer = "https://auth.example.com";
+  let token_endpoint = token_endpoint(issuer);
+  let now = OffsetDateTime::now_utc();
+  let header = || {
+    let mut header = Header::new(Algorithm::EdDSA);
+    header.typ = Some("JWT".to_owned());
+    header
+  };
+
+  for aud in [serde_json::json!(issuer), serde_json::json!([issuer])] {
+    let token = mint_raw(&key, client_id, aud.clone(), header())?;
+    validate_assertion(&token, &key.jwks, client_id, issuer, now).map_err(|error| {
+      TestError::Unexpected(format!("valid sole-issuer aud {aud} rejected: {error}"))
+    })?;
+  }
+
+  for aud in [
+    serde_json::json!(token_endpoint),
+    serde_json::json!([issuer, token_endpoint]),
+    serde_json::json!([]),
+    serde_json::json!(123),
+    serde_json::json!([issuer, "https://other.example.com"]),
+  ] {
+    let token = mint_raw(&key, client_id, aud.clone(), header())?;
+    if validate_assertion(&token, &key.jwks, client_id, issuer, now).is_ok() {
+      return Err(TestError::Unexpected(format!(
+        "disallowed aud {aud} accepted"
+      )));
+    }
+  }
+  Ok(())
+}
+
+/// RFC 10070 §3.2: accept `JWT`, `client-authentication+jwt`, and absent
+/// `typ`; reject every other value.
+#[test]
+fn oauth21_pkjwt_typ_unit() -> TestResult {
+  let key = TestKey::generate("k1")?;
+  let client_id = "client-oauth21-typ";
+  let issuer = "https://auth.example.com";
+  let now = OffsetDateTime::now_utc();
+  let header = |typ: Option<&str>| {
+    let mut header = Header::new(Algorithm::EdDSA);
+    header.typ = typ.map(str::to_owned);
+    header
+  };
+
+  for typ in [
+    None,
+    Some("JWT"),
+    Some("jwt"),
+    Some("client-authentication+jwt"),
+    Some("CLIENT-AUTHENTICATION+JWT"),
+  ] {
+    let token = mint_raw(&key, client_id, serde_json::json!(issuer), header(typ))?;
+    validate_assertion(&token, &key.jwks, client_id, issuer, now)
+      .map_err(|error| TestError::Unexpected(format!("accepted typ {typ:?} rejected: {error}")))?;
+  }
+
+  for typ in [
+    Some("at+jwt"),
+    Some("JWT2"),
+    Some("application/jwt"),
+    Some("client-authentication+jwt2"),
+    Some(""),
+  ] {
+    let token = mint_raw(&key, client_id, serde_json::json!(issuer), header(typ))?;
+    if validate_assertion(&token, &key.jwks, client_id, issuer, now).is_ok() {
+      return Err(TestError::Unexpected(format!(
+        "disallowed typ {typ:?} accepted"
+      )));
+    }
   }
   Ok(())
 }

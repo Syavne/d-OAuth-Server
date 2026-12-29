@@ -54,8 +54,9 @@ pub struct ParStores<'a> {
 
 /// Request-scoped inputs for [`push_authorization_request`].
 pub struct ParContext<'a> {
-  /// Canonical token endpoint URL (`aud` must equal this exactly).
-  pub token_endpoint: &'a str,
+  /// Issuer identifier (`private_key_jwt` `aud` must equal this as its sole
+  /// value).
+  pub issuer: &'a str,
   /// Current time for secret-expiry enforcement.
   pub now: OffsetDateTime,
   /// PAR `request_uri` lifetime (90 s per the plan).
@@ -85,9 +86,9 @@ pub struct ParResponse {
 /// Authenticates the client first (unknown clients and missing credentials
 /// on confidential clients fail as `invalid_client`), then enforces the
 /// request rules: `client_id` must name the authenticated client,
-/// `response_type` must be `code`, `redirect_uri` must be present and
-/// registered for the client, and neither `request` nor `request_uri` may
-/// appear in a pushed body. The surviving parameters (minus credentials)
+/// `response_type` must be `code`, `state` must fit the 1024-byte cap,
+/// `redirect_uri` must be present and registered for the client, and neither
+/// `request` nor `request_uri` may appear in a pushed body. The surviving parameters (minus credentials)
 /// are stored one-time under a fresh `request_uri` for `par_ttl`.
 ///
 /// # Errors
@@ -109,7 +110,7 @@ pub async fn push_authorization_request(
     store: stores.store,
   };
   let auth_ctx = AuthContext {
-    token_endpoint: ctx.token_endpoint,
+    issuer: ctx.issuer,
     now: ctx.now,
     cimd: ctx.cimd.as_ref().map(|settings| cimd::CimdSettings {
       max_bytes: settings.max_bytes,
@@ -186,6 +187,9 @@ async fn validate_request_rules(
     return Err(AppError::invalid_request(
       "pushed request must not contain request or request_uri",
     ));
+  }
+  if let Some(state) = params.get("state") {
+    super::params::check_state_len(state)?;
   }
   if params
     .get("scope")
@@ -307,7 +311,7 @@ pub async fn par_handler(
     store: &Store::from_config(&state.config.redis),
   };
   let ctx = ParContext {
-    token_endpoint: &super::client_auth::token_endpoint(&state.config.issuer),
+    issuer: &state.config.issuer,
     now: state.clock.now(),
     par_ttl: state.config.ttl.par,
     allow_localhost_redirect: state.config.allow_localhost_redirect,
