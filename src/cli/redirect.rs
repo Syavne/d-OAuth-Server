@@ -177,15 +177,15 @@ async fn list_for_client(context: &Context, client_id: &str) -> Result<(), CliEr
   Ok(())
 }
 
-/// Idempotently create a catalog redirect URI, or adopt a legacy plaintext row.
+/// Idempotently create a catalog redirect URI.
 ///
 /// The URI first passes the shared
 /// [`crate::protocol::redirect_repo::validate_registered_redirect_uri`] shape
 /// validator (scheme, whitespace/control characters, userinfo, fragment,
 /// reserved response query parameter); a static query is allowed. The write routes through
-/// [`redirect_repo::upsert`] with the PII key ring and
-/// the dual-write flag, so the URI is sealed into `uri_enc` and blind-indexed
-/// into `uri_index`. An already-sealed row is left untouched (`Unchanged`),
+/// [`redirect_repo::upsert`] with the PII key ring, so the URI is sealed into
+/// `uri_enc` and blind-indexed into `uri_index`. An already-sealed row is left
+/// untouched (`Unchanged`),
 /// which preserves its `description`/`enabled` and keeps `config sync`
 /// idempotent; a declared `enabled` applies only to a freshly created row.
 ///
@@ -214,8 +214,7 @@ pub async fn upsert(
     description: description.unwrap_or_default(),
     created_by: None,
   };
-  let (row, outcome) =
-    redirect_repo::upsert(context.pool(), keys, context.config().pii_dual_write, &new).await?;
+  let (row, outcome) = redirect_repo::upsert(context.pool(), keys, &new).await?;
   if outcome == UpsertOutcome::Created && !enabled {
     redirect_repo::set_enabled(context.pool(), keys, row.id, false).await?;
   }
@@ -227,9 +226,8 @@ pub async fn upsert(
 
 /// Resolve a catalog redirect-URI id by its exact URI and kind.
 ///
-/// The lookup matches through the keyed blind index (ciphertext rows) with a
-/// plaintext fallback for legacy rows whose `uri_index` is still NULL, so a
-/// sealed catalog stays resolvable.
+/// The lookup matches only through the keyed blind index; legacy
+/// plaintext-only rows are invisible.
 ///
 /// # Errors
 /// Returns [`CliError::NotFound`] when the URI is not in the catalog.
@@ -241,7 +239,7 @@ pub async fn find_redirect_id(context: &Context, uri: &str, kind: &str) -> Resul
 }
 
 /// Resolve a catalog row's id and whether it already carries ciphertext,
-/// through the blind-index candidates plus the legacy plaintext fallback.
+/// through the blind-index candidates only.
 async fn find_existing(
   context: &Context,
   uri: &str,
@@ -250,11 +248,10 @@ async fn find_existing(
   let candidates = blind_index_candidates(&context.config().keys, uri);
   let row = sqlx::query(
     "SELECT id, (uri_enc IS NOT NULL) AS encrypted FROM redirect_uris \
-     WHERE kind = $1 AND (uri_index = ANY($2) OR (uri_enc IS NULL AND uri = $3))",
+     WHERE kind = $1 AND uri_index = ANY($2)",
   )
   .bind(kind)
   .bind(&candidates)
-  .bind(uri)
   .fetch_optional(context.pool())
   .await?;
   match row {

@@ -203,7 +203,6 @@ pub(super) async fn create_user(
   let record = user_repo::create_user(
     &harness.pool,
     &harness.config.keys,
-    harness.config.pii_dual_write,
     &NewUser {
       email: email.to_owned(),
       password_hash: hash_secret(password, &params)?,
@@ -221,11 +220,7 @@ pub(super) async fn create_user(
   };
   if with_totp {
     let secret = totp::generate_secret()?;
-    let blob = totp::encrypt_secret(
-      &harness.config.keys,
-      &secret,
-      !harness.config.pii_dual_write,
-    )?;
+    let blob = totp::encrypt_secret(&harness.config.keys, &secret)?;
     if !user_repo::set_totp_secret(&harness.pool, user.id, &blob).await? {
       return Err(TestError::Unexpected("totp enroll failed".to_owned()));
     }

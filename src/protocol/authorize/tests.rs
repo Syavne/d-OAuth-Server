@@ -94,11 +94,10 @@ async fn provision_at(
   public: bool,
   uri: &str,
 ) -> TestResult {
-  crate::db::client_repo::insert(pool, keys, false, &fixture(client_id, public)).await?;
+  crate::db::client_repo::insert(pool, keys, &fixture(client_id, public)).await?;
   let (row, _) = redirect_repo::upsert(
     pool,
     keys,
-    false,
     &redirect_repo::NewRedirectUri {
       id: Uuid::new_v4(),
       uri,
@@ -206,11 +205,10 @@ async fn provision_signing(
 ) -> TestResult {
   let mut new = fixture(client_id, true);
   new.jwks = Some(jwks);
-  client_repo::insert(pool, keys, false, &new).await?;
+  client_repo::insert(pool, keys, &new).await?;
   let (row, _) = redirect_repo::upsert(
     pool,
     keys,
-    false,
     &redirect_repo::NewRedirectUri {
       id: Uuid::new_v4(),
       uri: REDIRECT,
@@ -736,7 +734,6 @@ async fn authorize_post_logout_outage_redirects() -> TestResult {
   let (row, _) = redirect_repo::upsert(
     &pool,
     &keys,
-    false,
     &redirect_repo::NewRedirectUri {
       id: Uuid::new_v4(),
       uri: "https://app.example.test/signed-out",

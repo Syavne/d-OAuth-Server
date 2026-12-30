@@ -237,7 +237,7 @@ async fn cli_totp_v3_cross_decrypts() -> Result<(), TestError> {
   let plaintext = secret::generate_totp_secret()?;
 
   // CLI -> crypto: a v3 envelope the CLI wrote opens under crypto::totp.
-  let cli_blob = secret::encrypt_totp(config, plaintext.as_str(), true)?;
+  let cli_blob = secret::encrypt_totp(config, plaintext.as_str())?;
   assert_eq!(
     cli_blob.first().copied(),
     Some(3),
@@ -255,19 +255,19 @@ async fn cli_totp_v3_cross_decrypts() -> Result<(), TestError> {
   );
 
   // crypto -> CLI: a v3 envelope crypto wrote opens under the CLI.
-  let crypto_blob = totp::encrypt_secret(&config.keys, plaintext.as_str(), true)?;
+  let crypto_blob = totp::encrypt_secret(&config.keys, plaintext.as_str())?;
   assert_eq!(crypto_blob.first().copied(), Some(3));
   assert_eq!(
     secret::decrypt_totp(config, &crypto_blob)?.as_str(),
     plaintext.as_str()
   );
 
-  // The version gate keeps the legacy v2 write cross-compatible too.
-  let legacy = secret::encrypt_totp(config, plaintext.as_str(), false)?;
+  // The test-only legacy writer stays cross-compatible with both readers.
+  let legacy = secret::encrypt_v2(config, plaintext.as_str())?;
   assert_eq!(
     legacy.first().copied(),
     Some(2),
-    "gated CLI write must stay v2"
+    "legacy test writer must emit v2"
   );
   assert_eq!(
     totp::decrypt_secret(&config.keys, &legacy)?.as_str(),
@@ -524,7 +524,6 @@ async fn insert_redirect_client(
   client_repo::insert(
     pool,
     keys,
-    false,
     &client_repo::NewClient {
       id: uuid::Uuid::new_v4(),
       client_id: client_id.to_owned(),
@@ -557,7 +556,6 @@ async fn insert_redirect_client(
 #[tokio::test]
 async fn config_sync_redirects() -> Result<(), TestError> {
   let (_harness, context) = test_support::context().await?;
-  let keys = &context.config().keys;
   let uri = format!("https://{}.example.test/synced", uuid::Uuid::new_v4());
   let file = SyncFile {
     scopes: Vec::new(),
@@ -595,8 +593,8 @@ async fn config_sync_redirects() -> Result<(), TestError> {
   let second = super::sync::apply(&context, &file).await?;
   assert!(second.is_noop(), "second sync must be a no-op: {second}");
 
-  // A legacy NULL-index row is adopted as Updated (not Created) and keeps its
-  // original description and disabled state.
+  // A legacy plaintext-only row is invisible to the encrypt-only sync: sync
+  // creates a separate sealed row and leaves the legacy row untouched.
   let legacy_uri = format!("https://legacy-{}.example.test/cb", uuid::Uuid::new_v4());
   let legacy_id = uuid::Uuid::new_v4();
   sqlx::query(
@@ -617,33 +615,34 @@ async fn config_sync_redirects() -> Result<(), TestError> {
     ..SyncFile::default()
   };
   let third = super::sync::apply(&context, &adopt).await?;
-  assert_eq!(third.redirects_created, 0);
-  assert_eq!(third.redirects_updated, 1);
-
-  let adopted = redirect_repo::list(context.pool(), keys, true)
-    .await?
-    .into_iter()
-    .find(|entry| entry.id == legacy_id)
-    .ok_or(TestError::Missing("adopted legacy redirect"))?;
-  assert_eq!(adopted.uri, legacy_uri);
-  assert_eq!(
-    adopted.description, "legacy",
-    "sync must not overwrite description"
-  );
-  assert!(!adopted.enabled, "sync must not re-enable an existing row");
-  let sealed: Option<Vec<u8>> =
-    sqlx::query_scalar("SELECT uri_enc FROM redirect_uris WHERE id = $1")
+  assert_eq!(third.redirects_created, 1);
+  assert_eq!(third.redirects_updated, 0);
+  let sealed_id = redirect::find_redirect_id(&context, &legacy_uri, "authorize").await?;
+  assert_ne!(sealed_id, legacy_id);
+  let stored = sqlx::query(
+    "SELECT uri, uri_enc, uri_index, description, enabled FROM redirect_uris WHERE id = $1",
+  )
+  .bind(sealed_id)
+  .fetch_one(context.pool())
+  .await?;
+  assert!(stored.try_get::<Option<String>, _>("uri")?.is_none());
+  assert!(stored.try_get::<Option<Vec<u8>>, _>("uri_enc")?.is_some());
+  assert!(stored.try_get::<Option<String>, _>("uri_index")?.is_some());
+  assert_eq!(stored.try_get::<String, _>("description")?, "declared");
+  assert!(stored.try_get::<bool, _>("enabled")?);
+  let legacy_plain: Option<String> =
+    sqlx::query_scalar("SELECT uri FROM redirect_uris WHERE id = $1")
       .bind(legacy_id)
       .fetch_one(context.pool())
       .await?;
-  assert!(sealed.is_some(), "legacy row must be sealed after adoption");
+  assert_eq!(legacy_plain.as_deref(), Some(legacy_uri.as_str()));
   Ok(())
 }
 
 /// The CLI upsert/list/enable/disable/attach/detach round-trip through
-/// ciphertext: a sealed row is idempotent, a legacy NULL-index row is adopted,
-/// deleting an attached URI disables instead of deleting, and an unknown URI is
-/// a clean not-found.
+/// ciphertext: a sealed row is idempotent, a legacy plaintext-only row is not
+/// matched, deleting an attached URI disables instead of deleting, and an
+/// unknown URI is a clean not-found.
 #[tokio::test]
 async fn cli_redirect_upsert_and_attach() -> Result<(), TestError> {
   let (_harness, context) = test_support::context().await?;
@@ -706,8 +705,8 @@ async fn cli_redirect_upsert_and_attach() -> Result<(), TestError> {
   )
   .await?;
 
-  // A legacy NULL-index row resolves through the plaintext fallback and is
-  // adopted in place on the next create.
+  // A legacy plaintext-only row is invisible: lookup misses and create makes
+  // a new sealed row instead of adopting the legacy row.
   let legacy_uri = format!("https://legacy-{}.example.test/cb", uuid::Uuid::new_v4());
   let legacy_id = uuid::Uuid::new_v4();
   sqlx::query(
@@ -718,25 +717,33 @@ async fn cli_redirect_upsert_and_attach() -> Result<(), TestError> {
   .bind(&legacy_uri)
   .execute(context.pool())
   .await?;
-  assert_eq!(
-    redirect::find_redirect_id(&context, &legacy_uri, "authorize").await?,
-    legacy_id
-  );
+  assert!(matches!(
+    redirect::find_redirect_id(&context, &legacy_uri, "authorize").await,
+    Err(super::context::CliError::NotFound(_))
+  ));
   redirect::run_uri(
     &context,
     RedirectUriCommand::Create {
       uri: legacy_uri.clone(),
       kind: "authorize".to_owned(),
-      description: Some("adopted".to_owned()),
+      description: Some("sealed".to_owned()),
     },
   )
   .await?;
-  let legacy_sealed: Option<Vec<u8>> =
+  let sealed_id = redirect::find_redirect_id(&context, &legacy_uri, "authorize").await?;
+  assert_ne!(sealed_id, legacy_id);
+  let sealed: Option<Vec<u8>> =
     sqlx::query_scalar("SELECT uri_enc FROM redirect_uris WHERE id = $1")
+      .bind(sealed_id)
+      .fetch_one(context.pool())
+      .await?;
+  assert!(sealed.is_some(), "new row must carry ciphertext");
+  let legacy_plain: Option<String> =
+    sqlx::query_scalar("SELECT uri FROM redirect_uris WHERE id = $1")
       .bind(legacy_id)
       .fetch_one(context.pool())
       .await?;
-  assert!(legacy_sealed.is_some(), "legacy row must gain ciphertext");
+  assert_eq!(legacy_plain.as_deref(), Some(legacy_uri.as_str()));
 
   // Attach through the CLI; then delete disables instead of deleting.
   let client_id = format!("client-{}", uuid::Uuid::new_v4().simple());

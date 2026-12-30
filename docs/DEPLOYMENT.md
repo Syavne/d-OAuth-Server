@@ -369,8 +369,11 @@ must be at least 32 bytes (256 bits); shorter values are refused at load
 
 Rotation keeps the chain honest: retaining the old pepper key id is what lets
 live tokens verify until they expire, and retaining the old TOTP key id is only
-long enough to re-enroll users. The full contract, the forbidden locations, and
-the reasoning are in [SECURITY.md](SECURITY.md#master-key-custody).
+long enough to run `d-oauth-server totp rewrap` (which re-wraps v3 DEKs and
+upgrades v1/v2 blobs to v3) and confirm `pii verify` is clean; re-enrollment
+with `user enroll-totp` is only a fallback for a malformed blob. The full
+contract, the forbidden locations, and the reasoning are in
+[SECURITY.md](SECURITY.md#master-key-custody).
 
 ### Network policy
 
@@ -439,10 +442,10 @@ spec:
 The schema stores sealed PII (`_enc` AES-256-GCM ciphertext plus
 keyed-HMAC blind indexes) alongside hashed or encrypted secrets; the PII
 migration only adds the `_enc` columns and drops `NOT NULL`, and the legacy
-plaintext identifier columns are blanked to NULL by the `pii backfill` cutover,
-kept only so version N-1 replicas can still read them during the rollout. The
-database and every copy of it are in scope for the full-disclosure threat
-model. The
+plaintext identifier columns are blanked to NULL by `pii backfill` and kept
+only as inert nullable columns until the contract release drops them; the
+encrypt-only runtime never reads or writes them. The database and every copy of
+it are in scope for the full-disclosure threat model. The
 server opens one DSN as one role; it does not create roles, audit rows, or
 encrypted backups, so those controls live with the operator. Apply at least:
 

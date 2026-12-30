@@ -5,9 +5,9 @@ use secrecy::{ExposeSecret as _, SecretString};
 
 use super::{
   RECOVERY_CODE_COUNT, TOTP_BLOB_VERSION, TOTP_STEP_SECS, TotpError, build_totp, decrypt_secret,
-  derive_key, derive_key_legacy, encrypt_secret, generate_recovery_codes, generate_secret,
-  normalize_recovery_code, otpauth_uri, qr_svg, replay_fingerprint, replay_fingerprints,
-  verify_window,
+  derive_key, derive_key_legacy, encrypt_secret, encrypt_v2, generate_recovery_codes,
+  generate_secret, normalize_recovery_code, otpauth_uri, qr_svg, replay_fingerprint,
+  replay_fingerprints, verify_window,
 };
 use crate::{
   error::{AppError, OAuthErrorCode},
@@ -108,7 +108,7 @@ fn login_totp_secret_round_trip() -> Result<(), TotpError> {
   if secret.len() != 32 {
     return Err(TotpError::InvalidSecret);
   }
-  let blob = encrypt_secret(&ring, &secret, true)?;
+  let blob = encrypt_secret(&ring, &secret)?;
   let back = decrypt_secret(&ring, &blob)?;
   if back != secret {
     return Err(TotpError::Decrypt);
@@ -123,7 +123,7 @@ fn login_totp_secret_round_trip() -> Result<(), TotpError> {
 #[test]
 fn login_totp_decrypt_rejects_tampered_and_foreign_blobs() -> Result<(), TotpError> {
   let ring = test_ring()?;
-  let mut blob = encrypt_secret(&ring, "GEZDGNBVGY3TQOJQ", true)?;
+  let mut blob = encrypt_secret(&ring, "GEZDGNBVGY3TQOJQ")?;
   let last = blob.len() - 1;
   blob[last] ^= 0x01;
   if decrypt_secret(&ring, &blob).is_ok() {
@@ -138,7 +138,7 @@ fn login_totp_decrypt_rejects_tampered_and_foreign_blobs() -> Result<(), TotpErr
     vec![(KeyId::new("v1"), SecretString::from("other-pii-key"))],
   )
   .map_err(|_| TotpError::Encrypt)?;
-  let blob = encrypt_secret(&ring, "GEZDGNBVGY3TQOJQ", true)?;
+  let blob = encrypt_secret(&ring, "GEZDGNBVGY3TQOJQ")?;
   if decrypt_secret(&foreign, &blob).is_ok() {
     return Err(TotpError::Decrypt);
   }
@@ -275,21 +275,19 @@ fn login_totp_hkdf_differs_from_legacy_sha256() -> Result<(), TotpError> {
   Ok(())
 }
 
-/// The writer is version-gated for the rolling upgrade: `envelope = false`
-/// (while `pii_dual_write` is on and old replicas still read) writes the
-/// legacy v2 blob; `envelope = true` writes the v3 per-row-DEK envelope.
-/// `decrypt_secret` opens both.
+/// Every production write uses the v3 per-row-DEK envelope; the test-only
+/// legacy writer still emits v2 and `decrypt_secret` opens both.
 #[test]
-fn login_totp_new_blobs_use_version_two() -> Result<(), TotpError> {
+fn login_totp_new_blobs_use_version_three() -> Result<(), TotpError> {
   let ring = test_ring()?;
-  let legacy = encrypt_secret(&ring, "GEZDGNBVGY3TQOJQ", false)?;
+  let legacy = encrypt_v2(&ring, "GEZDGNBVGY3TQOJQ")?;
   if TOTP_BLOB_VERSION != 2 || legacy.first().copied() != Some(2) {
     return Err(TotpError::Encrypt);
   }
   if decrypt_secret(&ring, &legacy)? != "GEZDGNBVGY3TQOJQ" {
     return Err(TotpError::Decrypt);
   }
-  let enveloped = encrypt_secret(&ring, "GEZDGNBVGY3TQOJQ", true)?;
+  let enveloped = encrypt_secret(&ring, "GEZDGNBVGY3TQOJQ")?;
   if enveloped.first().copied() != Some(3) {
     return Err(TotpError::Encrypt);
   }
@@ -303,7 +301,7 @@ fn login_totp_new_blobs_use_version_two() -> Result<(), TotpError> {
 fn totp_v3_envelope_round_trip() -> Result<(), TotpError> {
   let ring = test_ring()?;
   let secret = "GEZDGNBVGY3TQOJQ";
-  let blob = encrypt_secret(&ring, secret, true)?;
+  let blob = encrypt_secret(&ring, secret)?;
   if blob.first().copied() != Some(3) {
     return Err(TotpError::Encrypt);
   }
@@ -320,8 +318,8 @@ fn totp_v3_envelope_round_trip() -> Result<(), TotpError> {
 #[test]
 fn totp_v3_two_rows_use_distinct_deks() -> Result<(), TotpError> {
   let ring = test_ring()?;
-  let first = encrypt_secret(&ring, "GEZDGNBVGY3TQOJQ", true)?;
-  let second = encrypt_secret(&ring, "GEZDGNBVGY3TQOJQ", true)?;
+  let first = encrypt_secret(&ring, "GEZDGNBVGY3TQOJQ")?;
+  let second = encrypt_secret(&ring, "GEZDGNBVGY3TQOJQ")?;
   // Fresh DEK + nonces per write: identical plaintext never repeats a blob.
   if first == second {
     return Err(TotpError::Encrypt);
@@ -353,8 +351,8 @@ fn v3_wrap_range(blob: &[u8]) -> Result<(usize, usize), TotpError> {
 #[test]
 fn totp_v3_rejects_swapped_wrapped_dek() -> Result<(), TotpError> {
   let ring = test_ring()?;
-  let first = encrypt_secret(&ring, "GEZDGNBVGY3TQOJQ", true)?;
-  let second = encrypt_secret(&ring, "GEZDGNBVGY3TQOJQ", true)?;
+  let first = encrypt_secret(&ring, "GEZDGNBVGY3TQOJQ")?;
+  let second = encrypt_secret(&ring, "GEZDGNBVGY3TQOJQ")?;
   let (from_start, from_end) = v3_wrap_range(&second)?;
   let (to_start, to_end) = v3_wrap_range(&first)?;
   // A wrapped DEK moved from another row binds that row's data nonce in its

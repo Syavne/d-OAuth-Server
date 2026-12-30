@@ -140,7 +140,7 @@ async fn insert_client(
     access_token_format: "opaque".to_owned(),
     registration_access_token_hash: None,
   };
-  client_repo::insert(pool, keys, false, &new).await?;
+  client_repo::insert(pool, keys, &new).await?;
   Ok(())
 }
 
@@ -154,7 +154,6 @@ async fn attach_redirect(
   let (row, _) = redirect_repo::upsert(
     pool,
     keys,
-    false,
     &redirect_repo::NewRedirectUri {
       id: Uuid::new_v4(),
       uri,

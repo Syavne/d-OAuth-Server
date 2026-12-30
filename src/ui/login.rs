@@ -711,7 +711,7 @@ pub async fn provision_totp(
     return Err(AppError::invalid_request("the login session has expired"));
   };
   let secret = totp::generate_secret()?;
-  let blob = totp::encrypt_secret(deps.keys, &secret, !deps.config.pii_dual_write)?;
+  let blob = totp::encrypt_secret(deps.keys, &secret)?;
   if !user_repo::set_totp_secret(deps.pool, user.id, &blob).await? {
     return Err(AppError::server_error());
   }

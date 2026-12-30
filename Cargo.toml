@@ -1,6 +1,6 @@
 [package]
 name = "d-oauth"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "OAuth 2.1-only authorization server"
 license = "ISC"

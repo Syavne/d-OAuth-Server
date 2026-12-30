@@ -6,10 +6,9 @@
 //!
 //! Email is stored sealed (`email_enc`, AES-256-GCM under the PII key chain)
 //! and looked up through a keyed blind index (`email_index`, newest-first
-//! candidates so retained keys keep matching after a rotation). Reads use the
-//! dual predicate `email_index = ANY($candidates) OR (email_enc IS NULL AND
-//! email = $canonical)` so legacy plaintext rows (both new columns NULL)
-//! stay readable. Plaintext `email` is written only while `dual_write` holds.
+//! candidates so retained keys keep matching after a rotation). Reads match
+//! only the blind index; the legacy plaintext `email` column is never read or
+//! written by the runtime.
 //!
 //! The repository never returns [`password_hash`]: [`UserRecord`] omits it and
 //! [`verify_password`] reads it only long enough to run the constant-time
@@ -100,10 +99,9 @@ pub fn normalize_email(email: &str) -> String {
 /// Provision a user, normalizing the email and stamping timestamps.
 ///
 /// The canonical email is sealed into `email_enc` and indexed in
-/// `email_index`; plaintext `email` is written only while `dual_write` holds.
-/// A dual-predicate existence check runs before INSERT because the partial
-/// unique index alone cannot catch a duplicate across the encrypt-only
-/// pre-backfill window (legacy rows carry a NULL index).
+/// `email_index`; the legacy plaintext `email` column is left NULL. An
+/// existence check on the blind index runs before INSERT so a duplicate maps
+/// to [`AppError::DuplicateEmail`] before the partial unique index fires.
 ///
 /// `password_changed_at` is set when the account is created ready-to-use and
 /// left `NULL` when the account must change its password first.
@@ -115,7 +113,6 @@ pub fn normalize_email(email: &str) -> String {
 pub async fn create_user(
   pool: &sqlx::PgPool,
   keys: &KeyRing,
-  dual_write: bool,
   new_user: &NewUser,
 ) -> Result<UserRecord, AppError> {
   let canonical = normalize_email(&new_user.email);
@@ -124,10 +121,8 @@ pub async fn create_user(
     r#"SELECT EXISTS(
          SELECT 1 FROM users
           WHERE email_index = ANY($1)
-             OR (email_enc IS NULL AND email = $2::text::citext)
        ) AS "exists!""#,
     &candidates,
-    canonical,
   )
   .fetch_one(pool)
   .await?;
@@ -136,17 +131,15 @@ pub async fn create_user(
   }
   let index = blind_index_active(keys, &canonical);
   let enc = seal_text(keys, &canonical).map_err(AppError::from)?;
-  let plain: Option<&str> = if dual_write { Some(&canonical) } else { None };
   let row = sqlx::query!(
     r#"INSERT INTO users
-         (id, email, email_enc, email_index, password_hash, is_admin,
+         (id, email_enc, email_index, password_hash, is_admin,
           must_change_password, password_changed_at, created_at, updated_at)
-       VALUES ($1, $2::text::citext, $3, $4, $5, $6, $7,
-               CASE WHEN $7 THEN NULL ELSE now() END, now(), now())
-       RETURNING id, email::text AS email, email_enc, is_admin,
+       VALUES ($1, $2, $3, $4, $5, $6,
+               CASE WHEN $6 THEN NULL ELSE now() END, now(), now())
+       RETURNING id, email_enc, is_admin,
                  must_change_password, disabled, totp_enabled, password_changed_at"#,
     Uuid::new_v4(),
-    plain,
     enc,
     index,
     new_user.password_hash,
@@ -157,7 +150,7 @@ pub async fn create_user(
   .await?;
   Ok(UserRecord {
     id: row.id,
-    email: decrypt_stored_email(keys, row.email_enc.as_deref(), row.email.as_deref())?,
+    email: decrypt_stored_email(keys, row.email_enc.as_deref())?,
     is_admin: row.is_admin,
     must_change_password: row.must_change_password,
     disabled: row.disabled,
@@ -168,8 +161,8 @@ pub async fn create_user(
 
 /// Find a user by email (case-insensitive); `None` when absent.
 ///
-/// Matches the blind-index candidates first and falls back to the legacy
-/// plaintext predicate only for rows that carry no ciphertext.
+/// Matches only the blind-index candidates; legacy plaintext-only rows are
+/// invisible to the encrypt-only runtime.
 ///
 /// # Errors
 /// Returns [`AppError::PiiDecrypt`] when the matched row's ciphertext fails
@@ -182,28 +175,24 @@ pub async fn find_by_email(
   let canonical = normalize_email(email);
   let candidates = blind_index_candidates(keys, &canonical);
   let row = sqlx::query!(
-    r#"SELECT id, email::text AS email, email_enc, is_admin, must_change_password,
+    r#"SELECT id, email_enc, is_admin, must_change_password,
               disabled, totp_enabled, password_changed_at
          FROM users
-        WHERE email_index = ANY($1)
-           OR (email_enc IS NULL AND email = $2::text::citext)"#,
+        WHERE email_index = ANY($1)"#,
     &candidates,
-    canonical,
   )
   .fetch_optional(pool)
   .await?;
   row
     .map(|row| {
-      decrypt_stored_email(keys, row.email_enc.as_deref(), row.email.as_deref()).map(|email| {
-        UserRecord {
-          id: row.id,
-          email,
-          is_admin: row.is_admin,
-          must_change_password: row.must_change_password,
-          disabled: row.disabled,
-          totp_enabled: row.totp_enabled,
-          password_changed_at: row.password_changed_at,
-        }
+      decrypt_stored_email(keys, row.email_enc.as_deref()).map(|email| UserRecord {
+        id: row.id,
+        email,
+        is_admin: row.is_admin,
+        must_change_password: row.must_change_password,
+        disabled: row.disabled,
+        totp_enabled: row.totp_enabled,
+        password_changed_at: row.password_changed_at,
       })
     })
     .transpose()
@@ -271,10 +260,8 @@ pub async fn subject_account_status(
   let candidates = blind_index_candidates(keys, &canonical);
   let row = sqlx::query!(
     r#"SELECT disabled FROM users
-         WHERE email_index = ANY($1)
-            OR (email_enc IS NULL AND email = $2::text::citext)"#,
+         WHERE email_index = ANY($1)"#,
     &candidates,
-    canonical,
   )
   .fetch_optional(pool)
   .await?;
@@ -318,10 +305,9 @@ pub async fn subject_user_id(
 
 /// Verify a password against the stored Argon2id hash.
 ///
-/// Uses the same dual predicate as [`find_by_email`], never the legacy
-/// plaintext predicate alone. A tampered `email_enc` on the matched row
-/// fails closed with [`AppError::PiiDecrypt`] even though verification only
-/// needs the password hash.
+/// Matches only the blind index, like [`find_by_email`]. A missing or tampered
+/// `email_enc` on the matched row fails closed with [`AppError::PiiDecrypt`]
+/// even though verification only needs the password hash.
 ///
 /// # Errors
 /// Returns [`AppError::PiiDecrypt`] on a corrupt row, or a masked error when
@@ -337,19 +323,16 @@ pub async fn verify_password(
   let row = sqlx::query!(
     r#"SELECT password_hash, disabled, email_enc
          FROM users
-        WHERE email_index = ANY($1)
-           OR (email_enc IS NULL AND email = $2::text::citext)"#,
+        WHERE email_index = ANY($1)"#,
     &candidates,
-    canonical,
   )
   .fetch_optional(pool)
   .await?;
   let Some(row) = row else {
     return Ok(PasswordVerdict::Unknown);
   };
-  if let Some(blob) = row.email_enc.as_deref() {
-    open_text(keys, blob).map_err(|_| AppError::PiiDecrypt)?;
-  }
+  let blob = row.email_enc.as_deref().ok_or(AppError::PiiDecrypt)?;
+  open_text(keys, blob).map_err(|_| AppError::PiiDecrypt)?;
   if row.disabled {
     return Ok(PasswordVerdict::Disabled);
   }
@@ -359,22 +342,15 @@ pub async fn verify_password(
   }
 }
 
-/// Resolve the stored email: open the ciphertext when present, else use the
-/// legacy plaintext. A non-NULL ciphertext that fails to open never falls
-/// back to plaintext; a row with neither representation fails closed.
+/// Open the stored email ciphertext. A missing or unopenable blob fails
+/// closed with [`AppError::PiiDecrypt`]; there is no plaintext fallback.
 ///
 /// # Errors
-/// Returns [`AppError::PiiDecrypt`] when a stored ciphertext fails to open
-/// or when the row carries no usable email at all.
-fn decrypt_stored_email(
-  keys: &KeyRing,
-  enc: Option<&[u8]>,
-  plain: Option<&str>,
-) -> Result<String, AppError> {
-  if let Some(blob) = enc {
-    return open_text(keys, blob).map_err(|_| AppError::PiiDecrypt);
-  }
-  plain.map(str::to_owned).ok_or(AppError::PiiDecrypt)
+/// Returns [`AppError::PiiDecrypt`] when `email_enc` is absent or fails to
+/// open.
+fn decrypt_stored_email(keys: &KeyRing, enc: Option<&[u8]>) -> Result<String, AppError> {
+  let blob = enc.ok_or(AppError::PiiDecrypt)?;
+  open_text(keys, blob).map_err(|_| AppError::PiiDecrypt)
 }
 
 mod totp;

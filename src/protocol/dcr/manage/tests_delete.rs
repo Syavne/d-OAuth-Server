@@ -485,14 +485,9 @@ async fn insert_thumbprint_client(
     access_token_format: "opaque".to_owned(),
     registration_access_token_hash: Some(registration_token_hash.to_owned()),
   };
-  client_repo::insert(
-    &harness.pool,
-    &harness.config.keys,
-    harness.config.pii_dual_write,
-    &new,
-  )
-  .await
-  .map_err(TestError::from)
+  client_repo::insert(&harness.pool, &harness.config.keys, &new)
+    .await
+    .map_err(TestError::from)
 }
 
 #[tokio::test]

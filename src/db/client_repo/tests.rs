@@ -83,31 +83,6 @@ async fn insert_scope(pool: &PgPool, name: &str, enabled: bool) -> Result<(), sq
   .map(|_| ())
 }
 
-/// Insert a legacy plaintext row: all `_enc`/`_index` NULL, PII in clear.
-async fn insert_legacy(
-  pool: &PgPool,
-  client_id: &str,
-  dn: Option<&str>,
-  thumbprint: Option<&str>,
-) -> Result<Uuid, TestError> {
-  let id = Uuid::new_v4();
-  sqlx::query(
-    "INSERT INTO oauth_clients (id, client_id, client_id_issued_at, client_name, grant_types, \
-       response_types, scope, token_endpoint_auth_method, jwks_uri, tls_client_auth_subject_dn, \
-       tls_client_auth_cert_thumbprint, software_id, created_at, updated_at) \
-     VALUES ($1, $2, now(), 'Legacy Client', ARRAY['authorization_code'], ARRAY['code'], \
-       'api:read', 'tls_client_auth', 'https://legacy.example.test/jwks', $3, $4, 'sw-legacy', \
-       now(), now())",
-  )
-  .bind(id)
-  .bind(client_id)
-  .bind(dn)
-  .bind(thumbprint)
-  .execute(pool)
-  .await?;
-  Ok(id)
-}
-
 /// Insert + find by both keys round-trips the full metadata projection.
 #[tokio::test]
 async fn client_repo_insert_and_find_round_trip() -> Result<(), TestError> {
@@ -123,7 +98,7 @@ async fn client_repo_insert_and_find_round_trip() -> Result<(), TestError> {
   new.tls_client_auth_subject_dn = Some("CN=round-trip, O=Example".to_owned());
   new.tls_client_auth_cert_thumbprint = Some("round-trip-thumb".to_owned());
 
-  let created = insert(&pool, &keys, false, &new).await?;
+  let created = insert(&pool, &keys, &new).await?;
   assert_eq!(created.client_id, "client-round-trip");
   assert_eq!(created.client_name, "Test Client");
   assert!(created.active);
@@ -212,7 +187,7 @@ async fn client_repo_insert_and_find_round_trip() -> Result<(), TestError> {
 async fn client_repo_deactivated_client_is_hidden() -> Result<(), TestError> {
   let (_db, pool) = migrated_pool().await?;
   let keys = test_keys()?;
-  let created = insert(&pool, &keys, false, &confidential("client-gone")).await?;
+  let created = insert(&pool, &keys, &confidential("client-gone")).await?;
 
   assert!(deactivate(&pool, "client-gone").await?);
   // A second deactivate changes nothing.
@@ -246,7 +221,7 @@ async fn client_repo_verify_secret() -> Result<(), TestError> {
   let keys = test_keys()?;
   let mut client = confidential("client-secret");
   client.client_secret_hash = Some(hashed("correct-horse")?);
-  insert(&pool, &keys, false, &client).await?;
+  insert(&pool, &keys, &client).await?;
 
   assert_eq!(
     verify_secret(&pool, "client-secret", "correct-horse").await?,
@@ -261,7 +236,7 @@ async fn client_repo_verify_secret() -> Result<(), TestError> {
   // A public client has no stored hash, so it cannot be secret-authenticated.
   let mut public = confidential("client-public");
   public.token_endpoint_auth_method = "none".to_owned();
-  insert(&pool, &keys, false, &public).await?;
+  insert(&pool, &keys, &public).await?;
   assert_eq!(
     verify_secret(&pool, "client-public", "anything").await?,
     None
@@ -294,7 +269,7 @@ async fn client_repo_update_metadata_allowlist() -> Result<(), TestError> {
   let keys = test_keys()?;
   let mut new = confidential("client-update");
   new.client_secret_hash = Some(hashed("keep-me")?);
-  let created = insert(&pool, &keys, false, &new).await?;
+  let created = insert(&pool, &keys, &new).await?;
 
   let meta = ClientMetadata {
     client_name: "Renamed".to_owned(),
@@ -311,7 +286,7 @@ async fn client_repo_update_metadata_allowlist() -> Result<(), TestError> {
     software_id: Some("sw-2".to_owned()),
     dpop_bound_access_tokens: true,
   };
-  let updated = update_metadata(&pool, &keys, false, "client-update", &meta).await?;
+  let updated = update_metadata(&pool, &keys, "client-update", &meta).await?;
   let updated = updated.ok_or("update returned None")?;
   assert_eq!(updated.id, created.id);
   assert_eq!(updated.client_name, "Renamed");
@@ -345,7 +320,7 @@ async fn client_repo_update_metadata_allowlist() -> Result<(), TestError> {
     Some(true)
   );
   assert!(
-    update_metadata(&pool, &keys, false, "missing", &meta)
+    update_metadata(&pool, &keys, "missing", &meta)
       .await?
       .is_none()
   );
@@ -358,7 +333,7 @@ async fn client_repo_update_metadata_allowlist() -> Result<(), TestError> {
 async fn client_repo_redirect_and_scope_rules() -> Result<(), TestError> {
   let (_db, pool) = migrated_pool().await?;
   let keys = test_keys()?;
-  insert(&pool, &keys, false, &confidential("client-rules")).await?;
+  insert(&pool, &keys, &confidential("client-rules")).await?;
   insert_scope(&pool, "api:read", true).await?;
   insert_scope(&pool, "api:disabled", false).await?;
 
@@ -366,7 +341,6 @@ async fn client_repo_redirect_and_scope_rules() -> Result<(), TestError> {
   let (sealed, _) = redirect_repo::upsert(
     &pool,
     &keys,
-    false,
     &redirect_repo::NewRedirectUri {
       id: Uuid::new_v4(),
       uri: "https://app.example.test/cb",
@@ -390,10 +364,10 @@ async fn client_repo_redirect_and_scope_rules() -> Result<(), TestError> {
   .await?;
   redirect_repo::attach(&pool, "client-rules", legacy_id, None).await?;
 
-  // Both the sealed row and the legacy plaintext row match.
+  // Only the sealed row matches; the legacy plaintext row is invisible.
   assert!(redirect_uri_allowed(&pool, &keys, "client-rules", "https://app.example.test/cb").await?);
   assert!(
-    redirect_uri_allowed(
+    !redirect_uri_allowed(
       &pool,
       &keys,
       "client-rules",
@@ -406,7 +380,6 @@ async fn client_repo_redirect_and_scope_rules() -> Result<(), TestError> {
   let _ = redirect_repo::upsert(
     &pool,
     &keys,
-    false,
     &redirect_repo::NewRedirectUri {
       id: Uuid::new_v4(),
       uri: "https://unattached.example.test/cb",
@@ -452,7 +425,7 @@ async fn client_repo_registration_token_hash() -> Result<(), TestError> {
   let keys = test_keys()?;
   let mut new = confidential("client-reg");
   new.registration_access_token_hash = Some("v1.initial".to_owned());
-  let created = insert(&pool, &keys, false, &new).await?;
+  let created = insert(&pool, &keys, &new).await?;
 
   assert_eq!(
     registration_token_hash(&pool, "client-reg")
@@ -483,18 +456,18 @@ async fn client_repo_tls_identity_index_unique() -> Result<(), TestError> {
   let mut first = confidential("client-tls-a");
   first.tls_client_auth_subject_dn = Some("CN=alpha, O=Example".to_owned());
   first.tls_client_auth_cert_thumbprint = Some("thumb-alpha".to_owned());
-  insert(&pool, &keys, false, &first).await?;
+  insert(&pool, &keys, &first).await?;
 
   // A distinct identity inserts cleanly.
   let mut other = confidential("client-tls-b");
   other.tls_client_auth_subject_dn = Some("CN=beta, O=Example".to_owned());
   other.tls_client_auth_cert_thumbprint = Some("thumb-beta".to_owned());
-  insert(&pool, &keys, false, &other).await?;
+  insert(&pool, &keys, &other).await?;
 
   // A duplicate subject DN is rejected without any identity payload.
   let mut dupe_dn = confidential("client-tls-dupe-dn");
   dupe_dn.tls_client_auth_subject_dn = Some("CN=alpha, O=Example".to_owned());
-  let error = match insert(&pool, &keys, false, &dupe_dn).await {
+  let error = match insert(&pool, &keys, &dupe_dn).await {
     Ok(_) => return Err("duplicate subject DN accepted".into()),
     Err(error) => error,
   };
@@ -506,7 +479,7 @@ async fn client_repo_tls_identity_index_unique() -> Result<(), TestError> {
   // A duplicate thumbprint is rejected the same way.
   let mut dupe_thumb = confidential("client-tls-dupe-thumb");
   dupe_thumb.tls_client_auth_cert_thumbprint = Some("thumb-alpha".to_owned());
-  let error = match insert(&pool, &keys, false, &dupe_thumb).await {
+  let error = match insert(&pool, &keys, &dupe_thumb).await {
     Ok(_) => return Err("duplicate thumbprint accepted".into()),
     Err(error) => error,
   };
@@ -515,125 +488,198 @@ async fn client_repo_tls_identity_index_unique() -> Result<(), TestError> {
   Ok(())
 }
 
-/// A row with NULL `_enc` (simulated N-1) still reads via the plaintext.
+/// Encrypt-only metadata round-trips through `_enc`/`_index`; plaintext
+/// columns stay NULL and the indexes match the active PII key.
 #[tokio::test]
-async fn client_repo_decrypts_legacy_plaintext_row() -> Result<(), TestError> {
+async fn client_repo_encrypt_only_metadata_round_trip() -> Result<(), TestError> {
   let (_db, pool) = migrated_pool().await?;
   let keys = test_keys()?;
-  insert_legacy(
-    &pool,
-    "client-legacy",
-    Some("CN=legacy, O=Example"),
-    Some("thumb-legacy"),
-  )
-  .await?;
+  let mut new = confidential("client-encrypt-only");
+  new.client_name = "Encrypt Only Client".to_owned();
+  new.jwks_uri = Some("https://encrypt.example.test/jwks".to_owned());
+  new.contacts = Some(json!(["ops@encrypt.example.test"]));
+  new.request_uris = Some(json!(["https://encrypt.example.test/request"]));
+  new.software_id = Some("sw-encrypt".to_owned());
+  new.tls_client_auth_subject_dn = Some("CN=encrypt-only, O=Example".to_owned());
+  new.tls_client_auth_cert_thumbprint = Some("encrypt-only-thumb".to_owned());
 
-  let found = find_active_by_client_id(&pool, &keys, "client-legacy")
+  let created = insert(&pool, &keys, &new).await?;
+  assert_eq!(created.client_name, "Encrypt Only Client");
+  assert_eq!(
+    created.jwks_uri.as_deref(),
+    Some("https://encrypt.example.test/jwks")
+  );
+  assert_eq!(created.contacts, Some(json!(["ops@encrypt.example.test"])));
+  assert_eq!(
+    created.request_uris,
+    Some(json!(["https://encrypt.example.test/request"]))
+  );
+  assert_eq!(created.software_id.as_deref(), Some("sw-encrypt"));
+  assert_eq!(
+    created.tls_client_auth_subject_dn.as_deref(),
+    Some("CN=encrypt-only, O=Example")
+  );
+  assert_eq!(
+    created.tls_client_auth_cert_thumbprint.as_deref(),
+    Some("encrypt-only-thumb")
+  );
+
+  use sqlx::Row as _;
+
+  use crate::crypto::field::blind_index_active;
+  let row = sqlx::query(
+    "SELECT client_name, client_name_enc, contacts, contacts_enc, request_uris, \
+       request_uris_enc, jwks_uri, jwks_uri_enc, software_id, software_id_enc, \
+       tls_client_auth_subject_dn, tls_client_auth_subject_dn_enc, \
+       tls_client_auth_subject_dn_index, tls_client_auth_cert_thumbprint, \
+       tls_client_auth_cert_thumbprint_enc, tls_client_auth_cert_thumbprint_index \
+     FROM oauth_clients WHERE client_id = 'client-encrypt-only'",
+  )
+  .fetch_one(&pool)
+  .await?;
+  for plain in [
+    "client_name",
+    "contacts",
+    "request_uris",
+    "jwks_uri",
+    "software_id",
+    "tls_client_auth_subject_dn",
+    "tls_client_auth_cert_thumbprint",
+  ] {
+    match plain {
+      "contacts" | "request_uris" => {
+        let value: Option<serde_json::Value> = row.try_get(plain)?;
+        assert!(value.is_none(), "plaintext {plain} must be NULL at rest");
+      }
+      _ => {
+        let value: Option<String> = row.try_get(plain)?;
+        assert!(value.is_none(), "plaintext {plain} must be NULL at rest");
+      }
+    }
+  }
+  for enc in [
+    "client_name_enc",
+    "contacts_enc",
+    "request_uris_enc",
+    "jwks_uri_enc",
+    "software_id_enc",
+    "tls_client_auth_subject_dn_enc",
+    "tls_client_auth_cert_thumbprint_enc",
+  ] {
+    let value: Option<Vec<u8>> = row.try_get(enc)?;
+    assert!(value.is_some(), "{enc} must be sealed");
+  }
+  assert_eq!(
+    row.try_get::<Option<String>, _>("tls_client_auth_subject_dn_index")?,
+    Some(blind_index_active(&keys, "CN=encrypt-only, O=Example"))
+  );
+  assert_eq!(
+    row.try_get::<Option<String>, _>("tls_client_auth_cert_thumbprint_index")?,
+    Some(blind_index_active(&keys, "encrypt-only-thumb"))
+  );
+
+  let found = find_active_by_client_id(&pool, &keys, "client-encrypt-only")
     .await?
-    .ok_or("legacy row missing")?;
-  assert_eq!(found.client_name, "Legacy Client");
-  assert_eq!(
-    found.tls_client_auth_subject_dn.as_deref(),
-    Some("CN=legacy, O=Example")
-  );
-  assert_eq!(
-    found.tls_client_auth_cert_thumbprint.as_deref(),
-    Some("thumb-legacy")
-  );
-  assert_eq!(
-    found.jwks_uri.as_deref(),
-    Some("https://legacy.example.test/jwks")
-  );
-  assert_eq!(found.software_id.as_deref(), Some("sw-legacy"));
+    .ok_or("encrypted client missing")?;
+  assert_eq!(found.id, created.id);
+  assert_eq!(found.client_name, "Encrypt Only Client");
 
-  let listed = list(&pool, &keys, false).await?;
-  assert!(
-    listed
-      .iter()
-      .any(|client| client.client_id == "client-legacy")
-  );
-  Ok(())
-}
-
-/// A duplicate identity against a legacy NULL-index row is rejected: the
-/// partial unique index alone would miss it, the dual-predicate pre-check
-/// catches it.
-#[tokio::test]
-async fn client_repo_rejects_duplicate_vs_legacy_identity() -> Result<(), TestError> {
-  let (_db, pool) = migrated_pool().await?;
-  let keys = test_keys()?;
-  insert_legacy(&pool, "client-legacy-dn", Some("CN=taken, O=Example"), None).await?;
-  insert_legacy(&pool, "client-legacy-thumb", None, Some("thumb-taken")).await?;
-
-  let mut dupe_dn = confidential("client-new-dn");
-  dupe_dn.tls_client_auth_subject_dn = Some("CN=taken, O=Example".to_owned());
-  let error = match insert(&pool, &keys, false, &dupe_dn).await {
-    Ok(_) => return Err("duplicate legacy DN accepted".into()),
-    Err(error) => error,
+  // Rewriting the client's own unchanged DN/thumbprint is allowed
+  // (self-exclusion in the duplicate pre-check).
+  let same_identity = ClientMetadata {
+    client_name: "Encrypt Only Same".to_owned(),
+    grant_types: vec!["authorization_code".to_owned()],
+    response_types: vec!["code".to_owned()],
+    scope: "api:read api:write".to_owned(),
+    token_endpoint_auth_method: "tls_client_auth".to_owned(),
+    jwks: None,
+    jwks_uri: created.jwks_uri.clone(),
+    tls_client_auth_subject_dn: created.tls_client_auth_subject_dn.clone(),
+    tls_client_auth_cert_thumbprint: created.tls_client_auth_cert_thumbprint.clone(),
+    request_uris: created.request_uris.clone(),
+    contacts: created.contacts.clone(),
+    software_id: created.software_id.clone(),
+    dpop_bound_access_tokens: false,
   };
-  assert!(matches!(error, AppError::DuplicateClientIdentity));
+  let kept = update_metadata(&pool, &keys, "client-encrypt-only", &same_identity)
+    .await?
+    .ok_or("self-update returned None")?;
+  assert_eq!(
+    kept.tls_client_auth_subject_dn.as_deref(),
+    Some("CN=encrypt-only, O=Example")
+  );
+  assert_eq!(
+    kept.tls_client_auth_cert_thumbprint.as_deref(),
+    Some("encrypt-only-thumb")
+  );
 
-  let mut dupe_thumb = confidential("client-new-thumb");
-  dupe_thumb.tls_client_auth_cert_thumbprint = Some("thumb-taken".to_owned());
-  let error = match insert(&pool, &keys, false, &dupe_thumb).await {
-    Ok(_) => return Err("duplicate legacy thumbprint accepted".into()),
-    Err(error) => error,
-  };
-  assert!(matches!(error, AppError::DuplicateClientIdentity));
-  Ok(())
-}
-
-/// `update_metadata` rejects an identity taken by a legacy NULL-index row
-/// (excluding the row itself), yet accepts a rewrite of the client's own
-/// unchanged DN.
-#[tokio::test]
-async fn client_repo_update_metadata_rejects_duplicate_vs_legacy_identity() -> Result<(), TestError>
-{
-  let (_db, pool) = migrated_pool().await?;
-  let keys = test_keys()?;
-  insert_legacy(
-    &pool,
-    "client-legacy-holder",
-    Some("CN=held, O=Example"),
-    None,
-  )
-  .await?;
-
-  let mut new = confidential("client-owned");
-  new.tls_client_auth_subject_dn = Some("CN=owned, O=Example".to_owned());
-  insert(&pool, &keys, false, &new).await?;
-
-  // Rewriting the client's OWN unchanged DN succeeds (self-exclusion).
-  let mut same = ClientMetadata {
-    client_name: "Owned".to_owned(),
+  let meta = ClientMetadata {
+    client_name: "Encrypt Only Updated".to_owned(),
     grant_types: vec!["authorization_code".to_owned()],
     response_types: vec!["code".to_owned()],
     scope: "api:read".to_owned(),
-    token_endpoint_auth_method: "tls_client_auth".to_owned(),
+    token_endpoint_auth_method: "private_key_jwt".to_owned(),
     jwks: None,
-    jwks_uri: None,
-    tls_client_auth_subject_dn: Some("CN=owned, O=Example".to_owned()),
+    jwks_uri: Some("https://encrypt.example.test/jwks-v2".to_owned()),
+    tls_client_auth_subject_dn: None,
     tls_client_auth_cert_thumbprint: None,
     request_uris: None,
     contacts: None,
     software_id: None,
     dpop_bound_access_tokens: false,
   };
-  let kept = update_metadata(&pool, &keys, false, "client-owned", &same)
+  let updated = update_metadata(&pool, &keys, "client-encrypt-only", &meta)
     .await?
-    .ok_or("self-update returned None")?;
+    .ok_or("encrypted update returned None")?;
+  assert_eq!(updated.client_name, "Encrypt Only Updated");
   assert_eq!(
-    kept.tls_client_auth_subject_dn.as_deref(),
-    Some("CN=owned, O=Example")
+    updated.jwks_uri.as_deref(),
+    Some("https://encrypt.example.test/jwks-v2")
   );
-
-  // Claiming the legacy row's DN is rejected.
-  same.tls_client_auth_subject_dn = Some("CN=held, O=Example".to_owned());
-  let error = match update_metadata(&pool, &keys, false, "client-owned", &same).await {
-    Ok(_) => return Err("duplicate legacy DN update accepted".into()),
-    Err(error) => error,
-  };
-  assert!(matches!(error, AppError::DuplicateClientIdentity));
+  assert_eq!(updated.tls_client_auth_subject_dn, None);
+  assert_eq!(updated.tls_client_auth_cert_thumbprint, None);
+  assert_eq!(updated.request_uris, None);
+  assert_eq!(updated.contacts, None);
+  assert_eq!(updated.software_id, None);
+  let row = sqlx::query(
+    "SELECT client_name, jwks_uri, contacts, contacts_enc, request_uris, \
+       request_uris_enc, software_id, tls_client_auth_subject_dn, \
+       tls_client_auth_cert_thumbprint, tls_client_auth_subject_dn_enc, \
+       tls_client_auth_subject_dn_index, tls_client_auth_cert_thumbprint_enc, \
+       tls_client_auth_cert_thumbprint_index \
+     FROM oauth_clients WHERE client_id = 'client-encrypt-only'",
+  )
+  .fetch_one(&pool)
+  .await?;
+  for plain in [
+    "client_name",
+    "jwks_uri",
+    "software_id",
+    "tls_client_auth_subject_dn",
+    "tls_client_auth_cert_thumbprint",
+  ] {
+    let value: Option<String> = row.try_get(plain)?;
+    assert!(
+      value.is_none(),
+      "plaintext {plain} must stay NULL after update"
+    );
+  }
+  for plain in ["contacts", "request_uris"] {
+    let value: Option<serde_json::Value> = row.try_get(plain)?;
+    assert!(
+      value.is_none(),
+      "plaintext {plain} must stay NULL after update"
+    );
+  }
+  for enc in [
+    "contacts_enc",
+    "request_uris_enc",
+    "tls_client_auth_subject_dn_enc",
+    "tls_client_auth_cert_thumbprint_enc",
+  ] {
+    let value: Option<Vec<u8>> = row.try_get(enc)?;
+    assert!(value.is_none(), "{enc} must clear when the metadata clears");
+  }
   Ok(())
 }
 
@@ -643,7 +689,7 @@ async fn client_repo_update_metadata_rejects_duplicate_vs_legacy_identity() -> R
 async fn client_repo_corrupt_ciphertext_fails_closed() -> Result<(), TestError> {
   let (_db, pool) = migrated_pool().await?;
   let keys = test_keys()?;
-  insert(&pool, &keys, false, &confidential("client-corrupt")).await?;
+  insert(&pool, &keys, &confidential("client-corrupt")).await?;
 
   sqlx::query("UPDATE oauth_clients SET client_name_enc = decode('00', 'hex') WHERE client_id = 'client-corrupt'")
     .execute(&pool)
@@ -671,7 +717,7 @@ async fn client_repo_debug_redacts_pii() -> Result<(), TestError> {
   new.software_id = Some("sw-debug".to_owned());
   new.tls_client_auth_subject_dn = Some("CN=debug, O=Example".to_owned());
   new.tls_client_auth_cert_thumbprint = Some("debug-thumb".to_owned());
-  let created = insert(&pool, &keys, false, &new).await?;
+  let created = insert(&pool, &keys, &new).await?;
 
   let rendered = format!("{created:?}");
   for secret in [

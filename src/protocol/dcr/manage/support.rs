@@ -183,7 +183,6 @@ pub(super) async fn seed_redirect(
   redirect_repo::upsert(
     pool,
     keys,
-    false,
     &redirect_repo::NewRedirectUri {
       id: Uuid::new_v4(),
       uri,

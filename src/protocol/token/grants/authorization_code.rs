@@ -706,7 +706,7 @@ mod tests {
       access_token_format: "opaque".to_owned(),
       registration_access_token_hash: None,
     };
-    client_repo::insert(&h.pool, &h.ring, false, &new).await?;
+    client_repo::insert(&h.pool, &h.ring, &new).await?;
     Ok(())
   }
 
@@ -1855,7 +1855,6 @@ mod tests {
     let (redirect, _) = redirect_repo::upsert(
       &h.pool,
       &h.ring,
-      false,
       &redirect_repo::NewRedirectUri {
         id: uuid::Uuid::new_v4(),
         uri: REDIRECT,

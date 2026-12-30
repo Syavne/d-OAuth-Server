@@ -8,10 +8,10 @@
 //! PII metadata (`client_name`, `contacts`, `request_uris`, `jwks_uri`,
 //! `software_id`, and the two mTLS identities) is sealed into `_enc` bytea
 //! columns (AES-256-GCM under the PII key chain) and read back through typed
-//! decrypt helpers that fall back to the legacy plaintext only when `_enc`
-//! is NULL. Plaintext is written only while `dual_write` holds; the two mTLS
-//! identities are always blind-indexed (`_index`, `"{kid}:{hex}"`) for
-//! equality checks. Reads never match on decrypted values in SQL.
+//! decrypt helpers; the legacy plaintext columns are never read or written by
+//! the runtime. The two mTLS identities are blind-indexed (`_index`,
+//! `"{kid}:{hex}"`) for equality checks. Reads never match on decrypted values
+//! in SQL.
 //!
 //! The metadata projection ([`Client`]) deliberately omits
 //! `client_secret_hash` and `registration_access_token_hash`: the secret hash
@@ -37,11 +37,10 @@ use crate::keys::KeyRing;
 
 /// Insert a new client and return its safe projection.
 ///
-/// The seven sealed PII columns are written as ciphertext; their plaintext is
-/// written only while `dual_write` holds. Both mTLS identities are checked
-/// against the dual predicate before writing because a legacy row with a NULL
-/// `_index` would otherwise let a duplicate slip past the partial unique
-/// index.
+/// The seven sealed PII columns are written as ciphertext; the plaintext
+/// columns stay NULL. Both mTLS identities are checked against their blind
+/// indexes before writing so a duplicate maps to the typed error before the
+/// partial unique index fires.
 ///
 /// # Errors
 ///
@@ -49,12 +48,7 @@ use crate::keys::KeyRing;
 /// thumbprint (including a lost INSERT race via `23505`),
 /// [`AppError::PiiDecrypt`] when a stored ciphertext fails to open, or a
 /// masked error on any other database failure.
-pub async fn insert(
-  pool: &PgPool,
-  keys: &KeyRing,
-  dual_write: bool,
-  new: &NewClient,
-) -> Result<Client, AppError> {
+pub async fn insert(pool: &PgPool, keys: &KeyRing, new: &NewClient) -> Result<Client, AppError> {
   check_mtls_duplicates(
     pool,
     keys,
@@ -83,82 +77,38 @@ pub async fn insert(
     .tls_client_auth_cert_thumbprint
     .as_deref()
     .map(|v| blind_index_active(keys, v));
-  let name_plain: Option<&str> = if dual_write {
-    Some(&new.client_name)
-  } else {
-    None
-  };
-  let contacts_plain: Option<serde_json::Value> = if dual_write {
-    new.contacts.clone()
-  } else {
-    None
-  };
-  let request_uris_plain: Option<serde_json::Value> = if dual_write {
-    new.request_uris.clone()
-  } else {
-    None
-  };
-  let jwks_uri_plain: Option<&str> = if dual_write {
-    new.jwks_uri.as_deref()
-  } else {
-    None
-  };
-  let software_plain: Option<&str> = if dual_write {
-    new.software_id.as_deref()
-  } else {
-    None
-  };
-  let dn_plain: Option<&str> = if dual_write {
-    new.tls_client_auth_subject_dn.as_deref()
-  } else {
-    None
-  };
-  let thumb_plain: Option<&str> = if dual_write {
-    new.tls_client_auth_cert_thumbprint.as_deref()
-  } else {
-    None
-  };
   let row = sqlx::query!(
     "INSERT INTO oauth_clients (id, client_id, client_secret_hash, client_secret_expires_at, \
-       client_id_issued_at, client_name, client_name_enc, grant_types, response_types, scope, \
-       token_endpoint_auth_method, jwks, jwks_uri, jwks_uri_enc, tls_client_auth_subject_dn, \
-       tls_client_auth_subject_dn_enc, tls_client_auth_subject_dn_index, \
-       tls_client_auth_cert_thumbprint, tls_client_auth_cert_thumbprint_enc, \
-       tls_client_auth_cert_thumbprint_index, request_uris, request_uris_enc, contacts, \
-       contacts_enc, software_id, software_id_enc, registration_access_token_hash, \
-       dpop_bound_access_tokens, access_token_format, created_at, updated_at) \
+       client_id_issued_at, client_name_enc, grant_types, response_types, scope, \
+       token_endpoint_auth_method, jwks, jwks_uri_enc, tls_client_auth_subject_dn_enc, \
+       tls_client_auth_subject_dn_index, tls_client_auth_cert_thumbprint_enc, \
+       tls_client_auth_cert_thumbprint_index, request_uris_enc, contacts_enc, software_id_enc, \
+       registration_access_token_hash, dpop_bound_access_tokens, access_token_format, \
+       created_at, updated_at) \
      VALUES ($1, $2, $3, $4, now(), $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, \
-       $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, now(), now()) \
-     RETURNING id, client_id, client_secret_expires_at, client_id_issued_at, client_name, \
-       client_name_enc, grant_types, response_types, scope, token_endpoint_auth_method, jwks, \
-       jwks_uri, jwks_uri_enc, tls_client_auth_subject_dn, tls_client_auth_subject_dn_enc, \
-       tls_client_auth_cert_thumbprint, tls_client_auth_cert_thumbprint_enc, request_uris, \
-       request_uris_enc, contacts, contacts_enc, software_id, software_id_enc, \
-       dpop_bound_access_tokens, access_token_format, active, created_at, updated_at",
+       $18, $19, $20, $21, now(), now()) \
+     RETURNING id, client_id, client_secret_expires_at, client_id_issued_at, client_name_enc, \
+       grant_types, response_types, scope, token_endpoint_auth_method, jwks, jwks_uri_enc, \
+       tls_client_auth_subject_dn_enc, tls_client_auth_cert_thumbprint_enc, request_uris_enc, \
+       contacts_enc, software_id_enc, dpop_bound_access_tokens, access_token_format, active, \
+       created_at, updated_at",
     new.id,
     &new.client_id,
     new.client_secret_hash.as_deref(),
     new.client_secret_expires_at,
-    name_plain,
     sealed.name_enc,
     &new.grant_types,
     &new.response_types,
     &new.scope,
     &new.token_endpoint_auth_method,
     new.jwks.clone(),
-    jwks_uri_plain,
     sealed.jwks_uri_enc,
-    dn_plain,
     sealed.dn_enc,
     dn_index,
-    thumb_plain,
     sealed.thumb_enc,
     thumb_index,
-    request_uris_plain,
     sealed.request_uris_enc,
-    contacts_plain,
     sealed.contacts_enc,
-    software_plain,
     sealed.software_enc,
     new.registration_access_token_hash.as_deref(),
     new.dpop_bound_access_tokens,
@@ -171,26 +121,21 @@ pub async fn insert(
     client_id: row.client_id,
     client_secret_expires_at: row.client_secret_expires_at,
     client_id_issued_at: row.client_id_issued_at,
-    client_name: decrypt_required_text(keys, row.client_name_enc, row.client_name)?,
+    client_name: decrypt_required_text(keys, row.client_name_enc)?,
     grant_types: row.grant_types,
     response_types: row.response_types,
     scope: row.scope,
     token_endpoint_auth_method: row.token_endpoint_auth_method,
     jwks: row.jwks,
-    jwks_uri: decrypt_optional_text(keys, row.jwks_uri_enc, row.jwks_uri)?,
-    tls_client_auth_subject_dn: decrypt_optional_text(
-      keys,
-      row.tls_client_auth_subject_dn_enc,
-      row.tls_client_auth_subject_dn,
-    )?,
+    jwks_uri: decrypt_optional_text(keys, row.jwks_uri_enc)?,
+    tls_client_auth_subject_dn: decrypt_optional_text(keys, row.tls_client_auth_subject_dn_enc)?,
     tls_client_auth_cert_thumbprint: decrypt_optional_text(
       keys,
       row.tls_client_auth_cert_thumbprint_enc,
-      row.tls_client_auth_cert_thumbprint,
     )?,
-    request_uris: decrypt_optional_json(keys, row.request_uris_enc, row.request_uris)?,
-    contacts: decrypt_optional_json(keys, row.contacts_enc, row.contacts)?,
-    software_id: decrypt_optional_text(keys, row.software_id_enc, row.software_id)?,
+    request_uris: decrypt_optional_json(keys, row.request_uris_enc)?,
+    contacts: decrypt_optional_json(keys, row.contacts_enc)?,
+    software_id: decrypt_optional_text(keys, row.software_id_enc)?,
     dpop_bound_access_tokens: row.dpop_bound_access_tokens,
     access_token_format: row.access_token_format,
     active: row.active,
@@ -211,11 +156,9 @@ pub async fn find_active_by_client_id(
   client_id: &str,
 ) -> Result<Option<Client>, AppError> {
   let row = sqlx::query!(
-    "SELECT id, client_id, client_secret_expires_at, client_id_issued_at, client_name, \
-       client_name_enc, grant_types, response_types, scope, token_endpoint_auth_method, jwks, \
-       jwks_uri, jwks_uri_enc, tls_client_auth_subject_dn, tls_client_auth_subject_dn_enc, \
-       tls_client_auth_cert_thumbprint, tls_client_auth_cert_thumbprint_enc, request_uris, \
-       request_uris_enc, contacts, contacts_enc, software_id, software_id_enc, \
+    "SELECT id, client_id, client_secret_expires_at, client_id_issued_at, client_name_enc, grant_types, response_types, scope, token_endpoint_auth_method, jwks, \
+       jwks_uri_enc, tls_client_auth_subject_dn_enc, \
+       tls_client_auth_cert_thumbprint_enc, request_uris_enc, contacts_enc, software_id_enc, \
        dpop_bound_access_tokens, access_token_format, active, created_at, updated_at \
      FROM oauth_clients WHERE client_id = $1 AND active = true",
     client_id,
@@ -229,26 +172,24 @@ pub async fn find_active_by_client_id(
         client_id: row.client_id,
         client_secret_expires_at: row.client_secret_expires_at,
         client_id_issued_at: row.client_id_issued_at,
-        client_name: decrypt_required_text(keys, row.client_name_enc, row.client_name)?,
+        client_name: decrypt_required_text(keys, row.client_name_enc)?,
         grant_types: row.grant_types,
         response_types: row.response_types,
         scope: row.scope,
         token_endpoint_auth_method: row.token_endpoint_auth_method,
         jwks: row.jwks,
-        jwks_uri: decrypt_optional_text(keys, row.jwks_uri_enc, row.jwks_uri)?,
+        jwks_uri: decrypt_optional_text(keys, row.jwks_uri_enc)?,
         tls_client_auth_subject_dn: decrypt_optional_text(
           keys,
           row.tls_client_auth_subject_dn_enc,
-          row.tls_client_auth_subject_dn,
         )?,
         tls_client_auth_cert_thumbprint: decrypt_optional_text(
           keys,
           row.tls_client_auth_cert_thumbprint_enc,
-          row.tls_client_auth_cert_thumbprint,
         )?,
-        request_uris: decrypt_optional_json(keys, row.request_uris_enc, row.request_uris)?,
-        contacts: decrypt_optional_json(keys, row.contacts_enc, row.contacts)?,
-        software_id: decrypt_optional_text(keys, row.software_id_enc, row.software_id)?,
+        request_uris: decrypt_optional_json(keys, row.request_uris_enc)?,
+        contacts: decrypt_optional_json(keys, row.contacts_enc)?,
+        software_id: decrypt_optional_text(keys, row.software_id_enc)?,
         dpop_bound_access_tokens: row.dpop_bound_access_tokens,
         access_token_format: row.access_token_format,
         active: row.active,
@@ -276,11 +217,9 @@ pub async fn find_by_client_id_any_state(
   client_id: &str,
 ) -> Result<Option<Client>, AppError> {
   let row = sqlx::query!(
-    "SELECT id, client_id, client_secret_expires_at, client_id_issued_at, client_name, \
-       client_name_enc, grant_types, response_types, scope, token_endpoint_auth_method, jwks, \
-       jwks_uri, jwks_uri_enc, tls_client_auth_subject_dn, tls_client_auth_subject_dn_enc, \
-       tls_client_auth_cert_thumbprint, tls_client_auth_cert_thumbprint_enc, request_uris, \
-       request_uris_enc, contacts, contacts_enc, software_id, software_id_enc, \
+    "SELECT id, client_id, client_secret_expires_at, client_id_issued_at, client_name_enc, grant_types, response_types, scope, token_endpoint_auth_method, jwks, \
+       jwks_uri_enc, tls_client_auth_subject_dn_enc, \
+       tls_client_auth_cert_thumbprint_enc, request_uris_enc, contacts_enc, software_id_enc, \
        dpop_bound_access_tokens, access_token_format, active, created_at, updated_at \
      FROM oauth_clients WHERE client_id = $1",
     client_id,
@@ -294,26 +233,24 @@ pub async fn find_by_client_id_any_state(
         client_id: row.client_id,
         client_secret_expires_at: row.client_secret_expires_at,
         client_id_issued_at: row.client_id_issued_at,
-        client_name: decrypt_required_text(keys, row.client_name_enc, row.client_name)?,
+        client_name: decrypt_required_text(keys, row.client_name_enc)?,
         grant_types: row.grant_types,
         response_types: row.response_types,
         scope: row.scope,
         token_endpoint_auth_method: row.token_endpoint_auth_method,
         jwks: row.jwks,
-        jwks_uri: decrypt_optional_text(keys, row.jwks_uri_enc, row.jwks_uri)?,
+        jwks_uri: decrypt_optional_text(keys, row.jwks_uri_enc)?,
         tls_client_auth_subject_dn: decrypt_optional_text(
           keys,
           row.tls_client_auth_subject_dn_enc,
-          row.tls_client_auth_subject_dn,
         )?,
         tls_client_auth_cert_thumbprint: decrypt_optional_text(
           keys,
           row.tls_client_auth_cert_thumbprint_enc,
-          row.tls_client_auth_cert_thumbprint,
         )?,
-        request_uris: decrypt_optional_json(keys, row.request_uris_enc, row.request_uris)?,
-        contacts: decrypt_optional_json(keys, row.contacts_enc, row.contacts)?,
-        software_id: decrypt_optional_text(keys, row.software_id_enc, row.software_id)?,
+        request_uris: decrypt_optional_json(keys, row.request_uris_enc)?,
+        contacts: decrypt_optional_json(keys, row.contacts_enc)?,
+        software_id: decrypt_optional_text(keys, row.software_id_enc)?,
         dpop_bound_access_tokens: row.dpop_bound_access_tokens,
         access_token_format: row.access_token_format,
         active: row.active,
@@ -336,11 +273,9 @@ pub async fn find_by_id(
   id: Uuid,
 ) -> Result<Option<Client>, AppError> {
   let row = sqlx::query!(
-    "SELECT id, client_id, client_secret_expires_at, client_id_issued_at, client_name, \
-       client_name_enc, grant_types, response_types, scope, token_endpoint_auth_method, jwks, \
-       jwks_uri, jwks_uri_enc, tls_client_auth_subject_dn, tls_client_auth_subject_dn_enc, \
-       tls_client_auth_cert_thumbprint, tls_client_auth_cert_thumbprint_enc, request_uris, \
-       request_uris_enc, contacts, contacts_enc, software_id, software_id_enc, \
+    "SELECT id, client_id, client_secret_expires_at, client_id_issued_at, client_name_enc, grant_types, response_types, scope, token_endpoint_auth_method, jwks, \
+       jwks_uri_enc, tls_client_auth_subject_dn_enc, \
+       tls_client_auth_cert_thumbprint_enc, request_uris_enc, contacts_enc, software_id_enc, \
        dpop_bound_access_tokens, access_token_format, active, created_at, updated_at \
      FROM oauth_clients WHERE id = $1",
     id,
@@ -354,26 +289,24 @@ pub async fn find_by_id(
         client_id: row.client_id,
         client_secret_expires_at: row.client_secret_expires_at,
         client_id_issued_at: row.client_id_issued_at,
-        client_name: decrypt_required_text(keys, row.client_name_enc, row.client_name)?,
+        client_name: decrypt_required_text(keys, row.client_name_enc)?,
         grant_types: row.grant_types,
         response_types: row.response_types,
         scope: row.scope,
         token_endpoint_auth_method: row.token_endpoint_auth_method,
         jwks: row.jwks,
-        jwks_uri: decrypt_optional_text(keys, row.jwks_uri_enc, row.jwks_uri)?,
+        jwks_uri: decrypt_optional_text(keys, row.jwks_uri_enc)?,
         tls_client_auth_subject_dn: decrypt_optional_text(
           keys,
           row.tls_client_auth_subject_dn_enc,
-          row.tls_client_auth_subject_dn,
         )?,
         tls_client_auth_cert_thumbprint: decrypt_optional_text(
           keys,
           row.tls_client_auth_cert_thumbprint_enc,
-          row.tls_client_auth_cert_thumbprint,
         )?,
-        request_uris: decrypt_optional_json(keys, row.request_uris_enc, row.request_uris)?,
-        contacts: decrypt_optional_json(keys, row.contacts_enc, row.contacts)?,
-        software_id: decrypt_optional_text(keys, row.software_id_enc, row.software_id)?,
+        request_uris: decrypt_optional_json(keys, row.request_uris_enc)?,
+        contacts: decrypt_optional_json(keys, row.contacts_enc)?,
+        software_id: decrypt_optional_text(keys, row.software_id_enc)?,
         dpop_bound_access_tokens: row.dpop_bound_access_tokens,
         access_token_format: row.access_token_format,
         active: row.active,
@@ -396,11 +329,9 @@ pub async fn list(
   include_inactive: bool,
 ) -> Result<Vec<Client>, AppError> {
   let rows = sqlx::query!(
-    "SELECT id, client_id, client_secret_expires_at, client_id_issued_at, client_name, \
-       client_name_enc, grant_types, response_types, scope, token_endpoint_auth_method, jwks, \
-       jwks_uri, jwks_uri_enc, tls_client_auth_subject_dn, tls_client_auth_subject_dn_enc, \
-       tls_client_auth_cert_thumbprint, tls_client_auth_cert_thumbprint_enc, request_uris, \
-       request_uris_enc, contacts, contacts_enc, software_id, software_id_enc, \
+    "SELECT id, client_id, client_secret_expires_at, client_id_issued_at, client_name_enc, grant_types, response_types, scope, token_endpoint_auth_method, jwks, \
+       jwks_uri_enc, tls_client_auth_subject_dn_enc, \
+       tls_client_auth_cert_thumbprint_enc, request_uris_enc, contacts_enc, software_id_enc, \
        dpop_bound_access_tokens, access_token_format, active, created_at, updated_at \
      FROM oauth_clients WHERE ($1 OR active = true) ORDER BY created_at, client_id",
     include_inactive,
@@ -415,26 +346,24 @@ pub async fn list(
         client_id: row.client_id,
         client_secret_expires_at: row.client_secret_expires_at,
         client_id_issued_at: row.client_id_issued_at,
-        client_name: decrypt_required_text(keys, row.client_name_enc, row.client_name)?,
+        client_name: decrypt_required_text(keys, row.client_name_enc)?,
         grant_types: row.grant_types,
         response_types: row.response_types,
         scope: row.scope,
         token_endpoint_auth_method: row.token_endpoint_auth_method,
         jwks: row.jwks,
-        jwks_uri: decrypt_optional_text(keys, row.jwks_uri_enc, row.jwks_uri)?,
+        jwks_uri: decrypt_optional_text(keys, row.jwks_uri_enc)?,
         tls_client_auth_subject_dn: decrypt_optional_text(
           keys,
           row.tls_client_auth_subject_dn_enc,
-          row.tls_client_auth_subject_dn,
         )?,
         tls_client_auth_cert_thumbprint: decrypt_optional_text(
           keys,
           row.tls_client_auth_cert_thumbprint_enc,
-          row.tls_client_auth_cert_thumbprint,
         )?,
-        request_uris: decrypt_optional_json(keys, row.request_uris_enc, row.request_uris)?,
-        contacts: decrypt_optional_json(keys, row.contacts_enc, row.contacts)?,
-        software_id: decrypt_optional_text(keys, row.software_id_enc, row.software_id)?,
+        request_uris: decrypt_optional_json(keys, row.request_uris_enc)?,
+        contacts: decrypt_optional_json(keys, row.contacts_enc)?,
+        software_id: decrypt_optional_text(keys, row.software_id_enc)?,
         dpop_bound_access_tokens: row.dpop_bound_access_tokens,
         access_token_format: row.access_token_format,
         active: row.active,
@@ -460,7 +389,6 @@ pub async fn list(
 pub async fn update_metadata(
   pool: &PgPool,
   keys: &KeyRing,
-  dual_write: bool,
   client_id: &str,
   meta: &ClientMetadata,
 ) -> Result<Option<Client>, AppError> {
@@ -501,78 +429,34 @@ pub async fn update_metadata(
     .tls_client_auth_cert_thumbprint
     .as_deref()
     .map(|v| blind_index_active(keys, v));
-  let name_plain: Option<&str> = if dual_write {
-    Some(&meta.client_name)
-  } else {
-    None
-  };
-  let contacts_plain: Option<serde_json::Value> = if dual_write {
-    meta.contacts.clone()
-  } else {
-    None
-  };
-  let request_uris_plain: Option<serde_json::Value> = if dual_write {
-    meta.request_uris.clone()
-  } else {
-    None
-  };
-  let jwks_uri_plain: Option<&str> = if dual_write {
-    meta.jwks_uri.as_deref()
-  } else {
-    None
-  };
-  let software_plain: Option<&str> = if dual_write {
-    meta.software_id.as_deref()
-  } else {
-    None
-  };
-  let dn_plain: Option<&str> = if dual_write {
-    meta.tls_client_auth_subject_dn.as_deref()
-  } else {
-    None
-  };
-  let thumb_plain: Option<&str> = if dual_write {
-    meta.tls_client_auth_cert_thumbprint.as_deref()
-  } else {
-    None
-  };
   let row = sqlx::query!(
-    "UPDATE oauth_clients SET client_name = $2, client_name_enc = $3, grant_types = $4, \
-       response_types = $5, scope = $6, token_endpoint_auth_method = $7, jwks = $8, \
-       jwks_uri = $9, jwks_uri_enc = $10, tls_client_auth_subject_dn = $11, \
-       tls_client_auth_subject_dn_enc = $12, tls_client_auth_subject_dn_index = $13, \
-       tls_client_auth_cert_thumbprint = $14, tls_client_auth_cert_thumbprint_enc = $15, \
-       tls_client_auth_cert_thumbprint_index = $16, request_uris = $17, request_uris_enc = $18, \
-       contacts = $19, contacts_enc = $20, software_id = $21, software_id_enc = $22, \
-       dpop_bound_access_tokens = $23, updated_at = now() \
+    "UPDATE oauth_clients SET client_name_enc = $2, grant_types = $3, \
+       response_types = $4, scope = $5, token_endpoint_auth_method = $6, jwks = $7, \
+       jwks_uri_enc = $8, tls_client_auth_subject_dn_enc = $9, \
+       tls_client_auth_subject_dn_index = $10, tls_client_auth_cert_thumbprint_enc = $11, \
+       tls_client_auth_cert_thumbprint_index = $12, request_uris_enc = $13, \
+       contacts_enc = $14, software_id_enc = $15, dpop_bound_access_tokens = $16, \
+       updated_at = now() \
      WHERE id = $1 \
-     RETURNING id, client_id, client_secret_expires_at, client_id_issued_at, client_name, \
-       client_name_enc, grant_types, response_types, scope, token_endpoint_auth_method, jwks, \
-       jwks_uri, jwks_uri_enc, tls_client_auth_subject_dn, tls_client_auth_subject_dn_enc, \
-       tls_client_auth_cert_thumbprint, tls_client_auth_cert_thumbprint_enc, request_uris, \
-       request_uris_enc, contacts, contacts_enc, software_id, software_id_enc, \
-       dpop_bound_access_tokens, access_token_format, active, created_at, updated_at",
+     RETURNING id, client_id, client_secret_expires_at, client_id_issued_at, client_name_enc, \
+       grant_types, response_types, scope, token_endpoint_auth_method, jwks, jwks_uri_enc, \
+       tls_client_auth_subject_dn_enc, tls_client_auth_cert_thumbprint_enc, request_uris_enc, \
+       contacts_enc, software_id_enc, dpop_bound_access_tokens, access_token_format, active, \
+       created_at, updated_at",
     current.id,
-    name_plain,
     sealed.name_enc,
     &meta.grant_types,
     &meta.response_types,
     &meta.scope,
     &meta.token_endpoint_auth_method,
     meta.jwks.clone(),
-    jwks_uri_plain,
     sealed.jwks_uri_enc,
-    dn_plain,
     sealed.dn_enc,
     dn_index,
-    thumb_plain,
     sealed.thumb_enc,
     thumb_index,
-    request_uris_plain,
     sealed.request_uris_enc,
-    contacts_plain,
     sealed.contacts_enc,
-    software_plain,
     sealed.software_enc,
     meta.dpop_bound_access_tokens,
   )
@@ -585,26 +469,24 @@ pub async fn update_metadata(
         client_id: row.client_id,
         client_secret_expires_at: row.client_secret_expires_at,
         client_id_issued_at: row.client_id_issued_at,
-        client_name: decrypt_required_text(keys, row.client_name_enc, row.client_name)?,
+        client_name: decrypt_required_text(keys, row.client_name_enc)?,
         grant_types: row.grant_types,
         response_types: row.response_types,
         scope: row.scope,
         token_endpoint_auth_method: row.token_endpoint_auth_method,
         jwks: row.jwks,
-        jwks_uri: decrypt_optional_text(keys, row.jwks_uri_enc, row.jwks_uri)?,
+        jwks_uri: decrypt_optional_text(keys, row.jwks_uri_enc)?,
         tls_client_auth_subject_dn: decrypt_optional_text(
           keys,
           row.tls_client_auth_subject_dn_enc,
-          row.tls_client_auth_subject_dn,
         )?,
         tls_client_auth_cert_thumbprint: decrypt_optional_text(
           keys,
           row.tls_client_auth_cert_thumbprint_enc,
-          row.tls_client_auth_cert_thumbprint,
         )?,
-        request_uris: decrypt_optional_json(keys, row.request_uris_enc, row.request_uris)?,
-        contacts: decrypt_optional_json(keys, row.contacts_enc, row.contacts)?,
-        software_id: decrypt_optional_text(keys, row.software_id_enc, row.software_id)?,
+        request_uris: decrypt_optional_json(keys, row.request_uris_enc)?,
+        contacts: decrypt_optional_json(keys, row.contacts_enc)?,
+        software_id: decrypt_optional_text(keys, row.software_id_enc)?,
         dpop_bound_access_tokens: row.dpop_bound_access_tokens,
         access_token_format: row.access_token_format,
         active: row.active,
@@ -717,9 +599,8 @@ pub async fn verify_secret(
 /// Whether `uri` is attached to the client and enabled in the catalog.
 ///
 /// The presented URI is matched through its blind-index candidates (one per
-/// retained PII key) with a fallback for legacy rows that predate the index:
-/// their plaintext `uri` is compared only while `uri_enc` is NULL. Decrypted
-/// URIs are never compared in SQL.
+/// retained PII key). Decrypted URIs are never compared in SQL, and legacy
+/// plaintext-only rows are invisible.
 ///
 /// # Errors
 ///
@@ -736,10 +617,9 @@ pub async fn redirect_uri_allowed(
        SELECT 1 FROM client_redirect_uris AS cru \
        JOIN redirect_uris AS ru ON ru.id = cru.redirect_uri_id \
        WHERE cru.client_id = $1 AND ru.enabled = true \
-         AND (ru.uri_index = ANY($2) OR (ru.uri_enc IS NULL AND ru.uri = $3))) AS \"allowed!\"",
+         AND ru.uri_index = ANY($2)) AS \"allowed!\"",
     client_id,
     &candidates,
-    uri,
   )
   .fetch_one(pool)
   .await
@@ -874,12 +754,9 @@ fn seal_pii(keys: &KeyRing, input: &SealInput<'_>) -> Result<SealedPii, AppError
   })
 }
 
-/// Explicit dual-predicate duplicate check for both mTLS identities.
-///
-/// The partial unique indexes alone cannot catch a duplicate across the
-/// encrypt-only pre-backfill window (a legacy row carries a NULL `_index`
-/// while a new row carries a non-NULL index), so both predicates run
-/// explicitly before every write. `exclude_id` skips the row being updated.
+/// Check both mTLS identity blind indexes before every write so a duplicate
+/// maps to [`AppError::DuplicateClientIdentity`] before the partial unique
+/// indexes fire. `exclude_id` skips the row being updated.
 async fn check_mtls_duplicates(
   pool: &PgPool,
   keys: &KeyRing,
@@ -889,15 +766,12 @@ async fn check_mtls_duplicates(
 ) -> Result<(), AppError> {
   if let Some(dn) = subject_dn {
     let candidates = blind_index_candidates(keys, dn);
-    let exists = match exclude_id {
+    let exists: bool = match exclude_id {
       Some(id) => {
         sqlx::query_scalar!(
           "SELECT EXISTS(SELECT 1 FROM oauth_clients \
-         WHERE (tls_client_auth_subject_dn_index = ANY($1) \
-           OR (tls_client_auth_subject_dn IS NOT NULL AND tls_client_auth_subject_dn = $2)) \
-           AND id <> $3) AS \"exists!\"",
+         WHERE tls_client_auth_subject_dn_index = ANY($1) AND id <> $2) AS \"exists!\"",
           &candidates,
-          dn,
           id,
         )
         .fetch_one(pool)
@@ -906,11 +780,8 @@ async fn check_mtls_duplicates(
       None => {
         sqlx::query_scalar!(
           "SELECT EXISTS(SELECT 1 FROM oauth_clients \
-         WHERE tls_client_auth_subject_dn_index = ANY($1) \
-            OR (tls_client_auth_subject_dn IS NOT NULL AND tls_client_auth_subject_dn = $2)) \
-         AS \"exists!\"",
+         WHERE tls_client_auth_subject_dn_index = ANY($1)) AS \"exists!\"",
           &candidates,
-          dn,
         )
         .fetch_one(pool)
         .await?
@@ -922,16 +793,12 @@ async fn check_mtls_duplicates(
   }
   if let Some(thumb) = thumbprint {
     let candidates = blind_index_candidates(keys, thumb);
-    let exists = match exclude_id {
+    let exists: bool = match exclude_id {
       Some(id) => {
         sqlx::query_scalar!(
           "SELECT EXISTS(SELECT 1 FROM oauth_clients \
-         WHERE (tls_client_auth_cert_thumbprint_index = ANY($1) \
-           OR (tls_client_auth_cert_thumbprint IS NOT NULL \
-             AND tls_client_auth_cert_thumbprint = $2)) \
-           AND id <> $3) AS \"exists!\"",
+         WHERE tls_client_auth_cert_thumbprint_index = ANY($1) AND id <> $2) AS \"exists!\"",
           &candidates,
-          thumb,
           id,
         )
         .fetch_one(pool)
@@ -940,11 +807,8 @@ async fn check_mtls_duplicates(
       None => {
         sqlx::query_scalar!(
           "SELECT EXISTS(SELECT 1 FROM oauth_clients \
-         WHERE tls_client_auth_cert_thumbprint_index = ANY($1) \
-            OR (tls_client_auth_cert_thumbprint IS NOT NULL \
-              AND tls_client_auth_cert_thumbprint = $2)) AS \"exists!\"",
+         WHERE tls_client_auth_cert_thumbprint_index = ANY($1)) AS \"exists!\"",
           &candidates,
-          thumb,
         )
         .fetch_one(pool)
         .await?
@@ -957,43 +821,27 @@ async fn check_mtls_duplicates(
   Ok(())
 }
 
-/// Open a required text field: ciphertext wins, legacy plaintext is the
-/// fallback only when `_enc` is NULL, and a row with neither fails closed.
-fn decrypt_required_text(
-  keys: &KeyRing,
-  enc: Option<Vec<u8>>,
-  plain: Option<String>,
-) -> Result<String, AppError> {
-  if let Some(blob) = enc {
-    return open_text(keys, &blob).map_err(|_| AppError::PiiDecrypt);
-  }
-  plain.ok_or(AppError::PiiDecrypt)
+/// Open a required text field; an absent or unopenable blob fails closed.
+fn decrypt_required_text(keys: &KeyRing, enc: Option<Vec<u8>>) -> Result<String, AppError> {
+  let blob = enc.ok_or(AppError::PiiDecrypt)?;
+  open_text(keys, &blob).map_err(|_| AppError::PiiDecrypt)
 }
 
-/// Open an optional text field with the same ciphertext-wins rule.
-fn decrypt_optional_text(
-  keys: &KeyRing,
-  enc: Option<Vec<u8>>,
-  plain: Option<String>,
-) -> Result<Option<String>, AppError> {
-  if let Some(blob) = enc {
-    return open_text(keys, &blob)
-      .map(Some)
-      .map_err(|_| AppError::PiiDecrypt);
-  }
-  Ok(plain)
+/// Open an optional text field; an absent blob stays `None`, and an
+/// unopenable blob fails closed.
+fn decrypt_optional_text(keys: &KeyRing, enc: Option<Vec<u8>>) -> Result<Option<String>, AppError> {
+  enc
+    .map(|blob| open_text(keys, &blob).map_err(|_| AppError::PiiDecrypt))
+    .transpose()
 }
 
-/// Open an optional JSON field with the same ciphertext-wins rule.
+/// Open an optional JSON field; an absent blob stays `None`, and an
+/// unopenable blob fails closed.
 fn decrypt_optional_json(
   keys: &KeyRing,
   enc: Option<Vec<u8>>,
-  plain: Option<serde_json::Value>,
 ) -> Result<Option<serde_json::Value>, AppError> {
-  if let Some(blob) = enc {
-    return open_json(keys, &blob)
-      .map(Some)
-      .map_err(|_| AppError::PiiDecrypt);
-  }
-  Ok(plain)
+  enc
+    .map(|blob| open_json(keys, &blob).map_err(|_| AppError::PiiDecrypt))
+    .transpose()
 }

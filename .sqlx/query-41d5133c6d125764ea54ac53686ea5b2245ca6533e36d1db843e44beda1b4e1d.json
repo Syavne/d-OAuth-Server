@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE redirect_uris SET enabled = $2, updated_at = now() WHERE id = $1 RETURNING id, uri, kind, enabled, description, created_by, created_at, updated_at, uri_enc",
+  "query": "SELECT ru.id, ru.kind, ru.enabled, ru.description, ru.created_by, ru.created_at, ru.updated_at, ru.uri_enc FROM client_redirect_uris AS cru JOIN redirect_uris AS ru ON ru.id = cru.redirect_uri_id WHERE cru.client_id = $1 AND ru.enabled = true AND ru.kind = 'authorize'",
   "describe": {
     "columns": [
       {
@@ -16,17 +16,6 @@
       },
       {
         "ordinal": 1,
-        "name": "uri",
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "redirect_uris",
-            "name": "uri"
-          }
-        }
-      },
-      {
-        "ordinal": 2,
         "name": "kind",
         "type_info": "Text",
         "origin": {
@@ -37,7 +26,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 2,
         "name": "enabled",
         "type_info": "Bool",
         "origin": {
@@ -48,7 +37,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 3,
         "name": "description",
         "type_info": "Text",
         "origin": {
@@ -59,7 +48,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 4,
         "name": "created_by",
         "type_info": "Uuid",
         "origin": {
@@ -70,7 +59,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 5,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -81,7 +70,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 6,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -92,7 +81,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 7,
         "name": "uri_enc",
         "type_info": "Bytea",
         "origin": {
@@ -105,13 +94,11 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid",
-        "Bool"
+        "Text"
       ]
     },
     "nullable": [
       false,
-      true,
       false,
       false,
       false,
@@ -121,5 +108,5 @@
       true
     ]
   },
-  "hash": "6bbbacf992036c6f696f9d723823dd832dac8603ee6de2d3339fd8a94848d8d2"
+  "hash": "41d5133c6d125764ea54ac53686ea5b2245ca6533e36d1db843e44beda1b4e1d"
 }

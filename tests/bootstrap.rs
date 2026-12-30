@@ -203,11 +203,6 @@ async fn build_world() -> Result<World, TestError> {
     "token_pepper": "bootstrap-test-pepper-0123456789abcdef",
     "totp_encryption_key": "bootstrap-test-totp-key-0123456789abcdef",
     "pii_encryption_key": "bootstrap-test-pii-key-0123456789abcdef",
-    // Dual-write window: the mTLS fixture seeds a legacy-plaintext client
-    // row via raw SQL, which the encrypt-only startup guard would (correctly)
-    // refuse to serve over. Dual-write keeps the seed legal without touching
-    // the guard or the handshake assertions.
-    "pii_dual_write": true,
   });
   let config_file = dir.join("d-oauth.json");
   std::fs::write(
@@ -430,20 +425,29 @@ fn test_keys() -> Result<d_oauth::keys::KeyRing, TestError> {
   )?)
 }
 
-/// Register one `tls_client_auth` client row (runtime query: no `.sqlx` cache).
+/// Register one `tls_client_auth` client row with sealed metadata and a blind
+/// index (runtime query: no `.sqlx` cache).
 async fn insert_tls_client(pool: &sqlx::PgPool) -> Result<(), TestError> {
+  use d_oauth::crypto::field::{blind_index_active, seal_text};
+  let keys = test_keys()?;
+  let name_enc =
+    seal_text(&keys, "Bootstrap Test").map_err(|error| TestError::Failed(error.to_string()))?;
+  let dn_enc = seal_text(&keys, PKI_DN).map_err(|error| TestError::Failed(error.to_string()))?;
+  let dn_index = blind_index_active(&keys, PKI_DN);
   sqlx::query(
-    "INSERT INTO oauth_clients (id, client_id, client_id_issued_at, client_name,
+    "INSERT INTO oauth_clients (id, client_id, client_id_issued_at, client_name_enc,
        grant_types, response_types, scope, token_endpoint_auth_method,
-       tls_client_auth_subject_dn, tls_client_auth_cert_thumbprint,
+       tls_client_auth_subject_dn_enc, tls_client_auth_subject_dn_index,
        created_at, updated_at)
-     VALUES ($1, $2, now(), 'Bootstrap Test',
+     VALUES ($1, $2, now(), $3,
        ARRAY['client_credentials'], ARRAY['token'], 'api:read',
-       'tls_client_auth', $3, NULL, now(), now())",
+       'tls_client_auth', $4, $5, now(), now())",
   )
   .bind(uuid::Uuid::new_v4())
   .bind(CLIENT_ID)
-  .bind(PKI_DN)
+  .bind(&name_enc)
+  .bind(&dn_enc)
+  .bind(&dn_index)
   .execute(pool)
   .await?;
   Ok(())

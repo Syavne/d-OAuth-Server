@@ -181,7 +181,7 @@ connection directly, so it may contain any bytes (no URL encoding required).
 | `pii_previous_key` | none | Optional retained previous PII key for rotation. |
 | `pii_previous_key_file` | none | Mounted previous PII key. |
 | `pii_previous_key_id` | none | Required when a previous PII key is set; must differ from `pii_key_id`. |
-| `pii_dual_write` | `false` | Rolling-upgrade switch. `true` also writes the plaintext column and emits v2 TOTP blobs so version N-1 replicas keep working; `false` is encrypt-only. |
+| `pii_dual_write` | `false` | Legacy rolling-upgrade switch, rejected when `true`. The raw key is recognized only to fail config load with `ConfigError::PiiDualWriteUnsupported`; absent or `false` loads. This release is encrypt-only and writes only `_enc`/`_index`. |
 
 The exact environment spellings:
 

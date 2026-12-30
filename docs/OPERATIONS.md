@@ -243,19 +243,27 @@ backfill`, `pii verify`, and `pii rotate` require a migration-role DSN
 value.
 
 - `pii backfill` seals every remaining plaintext PII value, blanks the plaintext
-  columns, and upgrades every TOTP blob to v3. It refuses while
-  `pii_dual_write=true`, and must run with the app tier scaled to zero.
-- `pii verify` reports the four cutover checks: no plaintext remains, every
-  `_enc` opens under a retained key, every TOTP blob is v3, and every stored
-  blind index matches. It exits non-zero when any check is dirty.
+  columns, and upgrades every TOTP blob to v3. It must run with the app tier
+  scaled to zero.
+- `pii verify` reports the cutover and structural checks: no plaintext remains,
+  every `_enc` opens under a retained key, every TOTP blob is v3, every stored
+  blind index matches, every row carries its required encrypted fields and
+  required blind indexes, and every mTLS `_enc`/`_index` field is paired. It
+  exits non-zero when any check is dirty.
 - `pii rotate` re-encrypts every `_enc` value and recomputes every blind index
   under the active PII key. Run it under a write freeze with the previous key
   retained. It is idempotent: a re-run re-encrypts only stale blobs.
-- `totp rewrap` re-wraps every v3 per-row DEK under the active TOTP key without
-  touching the data ciphertext. It is idempotent.
+- `totp rewrap` upgrades v1/v2 blobs to v3 under the active TOTP key and
+  re-wraps every v3 per-row DEK without touching the data ciphertext. It is
+  idempotent.
 
 ### PII encryption rollout and cutover
 
+This release is encrypt-only: writers emit only `_enc`/`_index` columns and the
+raw legacy dual-write switch is rejected at config load with
+`ConfigError::PiiDualWriteUnsupported` when true. Deploying this release has a
+hard prerequisite: the expansion migration is applied and `pii backfill` plus
+`pii verify` completed cleanly on the database while the app tier was quiesced.
 The expansion is additive. The backfill blanks the plaintext columns but this
 release does **not** drop them; dropping the now-inert columns is a later
 release. Follow this order exactly:
@@ -264,21 +272,18 @@ release. Follow this order exactly:
    `d-oauth-server migrate`. The migration drops `NOT NULL` on the plaintext
    columns and builds the new indexes, so run it in a maintenance window. See
    [DATABASE.md](DATABASE.md#expand-and-contract).
-1. Set `pii_dual_write=true` (`D_OAUTH_PII_DUAL_WRITE=true`).
-2. Roll every replica so all of them dual-write and emit v2 TOTP blobs.
-3. Set `pii_dual_write=false` and scale the app tier to zero, so no writer runs
-   during the backfill.
-4. Run `d-oauth-server pii backfill`.
-5. Run `d-oauth-server pii verify`; it must exit 0.
-6. Scale the app tier back up. Startup readiness is fail-closed: if
-   `pii_dual_write=false` and any blanked plaintext column still holds a value,
+1. Scale the app tier to zero, so no writer runs during the backfill.
+2. Run `d-oauth-server pii backfill`.
+3. Run `d-oauth-server pii verify`; it must exit 0. In addition to the legacy
+   cutover checks it rejects any row missing a required encrypted field or
+   required blind index and any unpaired mTLS `_enc`/`_index` field.
+4. Scale the app tier back up with this encrypt-only release. Startup readiness
+   is fail-closed: if any blanked plaintext column still holds a value,
    `GET /health/ready` returns `503` and the replica stays out of service.
 
-While the rollout window is open, CLI `d-oauth-server user enroll-totp` and
-login-driven TOTP enrollment MUST run with `D_OAUTH_PII_DUAL_WRITE=true`. With
-it `false` they write v3 TOTP blobs, which a version N-1 replica cannot read, so
-the user's next TOTP check fails on an old replica. Keep dual-write on for the
-whole window; turn it off only at the scale-to-zero step above.
+Production TOTP writers (CLI `d-oauth-server user enroll-totp` and login-driven
+enrollment) always emit v3 blobs. Version 1 and 2 blobs stay readable through
+the retained legacy decryption path, and `totp rewrap` upgrades them to v3.
 
 ## Resource-server onboarding (RFC 9728)
 
@@ -723,10 +728,10 @@ id. To rotate:
    `totp_encryption_key_file` as active.
 2. Roll the replicas so the ring loads both keys.
 3. Run `d-oauth-server totp rewrap`. Every v3 blob is re-wrapped under the new
-   key. Version 1 and 2 blobs have no DEK and still decrypt through the legacy
-   path, so re-enroll those users with `d-oauth-server user enroll-totp` before
-   the old key is dropped.
-4. Remove the previous key once no blob names it.
+   key, and `totp rewrap` upgrades v1/v2 blobs to v3 under the active key. A
+   legacy blob that cannot open is skipped and reported as malformed.
+4. Remove the previous key once no blob names it and `pii verify` reports no
+   below-v3 TOTP blobs.
 
 ### PII field-encryption key
 

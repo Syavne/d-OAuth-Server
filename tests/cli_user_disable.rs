@@ -137,7 +137,6 @@ fn write_config_with_redis(
     "totp_key_id": totp_id.as_str(),
     "pii_encryption_key": pii.expose_secret(),
     "pii_key_id": pii_id.as_str(),
-    "pii_dual_write": config.pii_dual_write,
     "rate_limit": open_rate_limit(),
   });
 

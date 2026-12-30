@@ -50,7 +50,6 @@ async fn provision_entitled(
   let record = user_repo::create_user(
     pool,
     keys,
-    false,
     &NewUser {
       email: email.to_owned(),
       password_hash: hash_secret("correct-horse-01", &params)

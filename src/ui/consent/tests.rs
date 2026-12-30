@@ -150,7 +150,6 @@ async fn provision(h: &mut Harness) -> Result<Fixture, TestError> {
   let client = client_repo::insert(
     &h.pool,
     &h.keys,
-    false,
     &NewClient {
       id: Uuid::new_v4(),
       client_id: "consent-client".to_owned(),
@@ -181,7 +180,6 @@ async fn provision(h: &mut Harness) -> Result<Fixture, TestError> {
   let user = user_repo::create_user(
     &h.pool,
     &h.keys,
-    false,
     &NewUser {
       email: "consent-user@example.test".to_owned(),
       password_hash: hash_secret("consent-password-01", &params)?,

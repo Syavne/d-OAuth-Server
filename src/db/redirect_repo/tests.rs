@@ -50,7 +50,6 @@ async fn insert_client(pool: &PgPool, keys: &KeyRing, client_id: &str) -> Result
   insert(
     pool,
     keys,
-    false,
     &NewClient {
       id: Uuid::new_v4(),
       client_id: client_id.to_owned(),
@@ -87,7 +86,6 @@ async fn redirect_repo_catalog_upsert_list_and_enable() -> Result<(), TestError>
   let (first, outcome) = upsert(
     &pool,
     &keys,
-    false,
     &new_uri(
       "https://app.example.test/cb",
       RedirectKind::Authorize,
@@ -108,7 +106,6 @@ async fn redirect_repo_catalog_upsert_list_and_enable() -> Result<(), TestError>
   let (again, outcome) = upsert(
     &pool,
     &keys,
-    false,
     &new_uri(
       "https://app.example.test/cb",
       RedirectKind::Authorize,
@@ -156,7 +153,6 @@ async fn redirect_repo_delete_only_when_unattached() -> Result<(), TestError> {
   let (uri, _) = upsert(
     &pool,
     &keys,
-    false,
     &new_uri("https://a.example.test/cb", RedirectKind::Authorize, ""),
   )
   .await?;
@@ -183,14 +179,12 @@ async fn redirect_repo_attach_detach_and_effective_set() -> Result<(), TestError
   let (live, _) = upsert(
     &pool,
     &keys,
-    false,
     &new_uri("https://b.example.test/live", RedirectKind::Authorize, ""),
   )
   .await?;
   let (dead, _) = upsert(
     &pool,
     &keys,
-    false,
     &new_uri("https://b.example.test/dead", RedirectKind::Authorize, ""),
   )
   .await?;
@@ -229,7 +223,6 @@ async fn redirect_repo_upsert_and_list_round_trip() -> Result<(), TestError> {
   let (second, created) = upsert(
     &pool,
     &keys,
-    false,
     &new_uri("https://example.test/b", RedirectKind::Authorize, "second"),
   )
   .await?;
@@ -237,7 +230,6 @@ async fn redirect_repo_upsert_and_list_round_trip() -> Result<(), TestError> {
   let (first, created) = upsert(
     &pool,
     &keys,
-    false,
     &new_uri("https://example.test/a", RedirectKind::Authorize, "first"),
   )
   .await?;
@@ -248,7 +240,6 @@ async fn redirect_repo_upsert_and_list_round_trip() -> Result<(), TestError> {
   let (repeat, outcome) = upsert(
     &pool,
     &keys,
-    false,
     &new_uri("https://example.test/a", RedirectKind::Authorize, "changed"),
   )
   .await?;
@@ -261,7 +252,6 @@ async fn redirect_repo_upsert_and_list_round_trip() -> Result<(), TestError> {
   let (resurrected, outcome) = upsert(
     &pool,
     &keys,
-    false,
     &new_uri("https://example.test/b", RedirectKind::Authorize, "second"),
   )
   .await?;
@@ -269,7 +259,7 @@ async fn redirect_repo_upsert_and_list_round_trip() -> Result<(), TestError> {
   assert_eq!(resurrected.id, second.id);
   assert!(!resurrected.enabled);
 
-  // Ciphertext at rest: no plaintext URI is stored while dual-write is off.
+  // Ciphertext at rest: no plaintext URI is stored.
   let stored = sqlx::query("SELECT uri, uri_enc, uri_index FROM redirect_uris")
     .fetch_all(&pool)
     .await?;
@@ -298,57 +288,66 @@ async fn redirect_repo_upsert_and_list_round_trip() -> Result<(), TestError> {
   Ok(())
 }
 
-/// Upserting a URI that already exists as a legacy NULL-index row updates it
-/// in place (backfilling `uri_enc`/`uri_index`) instead of inserting a
-/// duplicate row.
+/// Encrypt-only upsert stores `uri_enc`/`uri_index` with a NULL plaintext
+/// column and never adopts a legacy plaintext-only row.
 #[tokio::test]
-async fn redirect_repo_upsert_updates_legacy_row() -> Result<(), TestError> {
+async fn redirect_repo_encrypt_only_upsert_no_plaintext_column() -> Result<(), TestError> {
   let (_db, pool) = migrated_pool().await?;
   let keys = test_keys()?;
+  let uri = "https://encrypt-only.example.test/cb";
+  let (created, outcome) = upsert(
+    &pool,
+    &keys,
+    &new_uri(uri, RedirectKind::Authorize, "dynamic"),
+  )
+  .await?;
+  assert_eq!(outcome, UpsertOutcome::Created);
+  let stored = sqlx::query("SELECT uri, uri_enc, uri_index FROM redirect_uris WHERE id = $1")
+    .bind(created.id)
+    .fetch_one(&pool)
+    .await?;
+  let plain: Option<String> = stored.try_get("uri")?;
+  let enc: Option<Vec<u8>> = stored.try_get("uri_enc")?;
+  let index: Option<String> = stored.try_get("uri_index")?;
+  assert!(plain.is_none(), "plaintext uri must be NULL at rest");
+  assert!(enc.is_some(), "uri_enc must be sealed");
+  assert_eq!(
+    index,
+    Some(crate::crypto::field::blind_index_active(&keys, uri))
+  );
+
+  // A legacy plaintext-only row is not matched or adopted: the upsert
+  // inserts a separate encrypted row and leaves the legacy row untouched.
   let legacy_id = Uuid::new_v4();
+  let legacy_uri = "https://legacy.example.test/cb";
   sqlx::query(
     "INSERT INTO redirect_uris (id, uri, kind, description, created_by, created_at, updated_at) \
      VALUES ($1, $2, 'authorize', 'legacy', NULL, now(), now())",
   )
   .bind(legacy_id)
-  .bind("https://legacy.example.test/cb")
+  .bind(legacy_uri)
   .execute(&pool)
   .await?;
-
-  // The legacy row still reads through the plaintext fallback.
-  let before = list(&pool, &keys, true).await?;
-  assert_eq!(before.len(), 1);
-  assert_eq!(before[0].id, legacy_id);
-  assert_eq!(before[0].uri, "https://legacy.example.test/cb");
-
-  let (adopted, outcome) = upsert(
+  let (fresh, outcome) = upsert(
     &pool,
     &keys,
-    false,
-    &new_uri(
-      "https://legacy.example.test/cb",
-      RedirectKind::Authorize,
-      "dynamic",
-    ),
+    &new_uri(legacy_uri, RedirectKind::Authorize, "dynamic"),
   )
   .await?;
-  assert_eq!(outcome, UpsertOutcome::Updated);
-  assert_eq!(adopted.id, legacy_id);
-  assert_eq!(
-    adopted.description, "legacy",
-    "upsert must preserve a legacy description"
-  );
+  assert_eq!(outcome, UpsertOutcome::Created);
+  assert_ne!(fresh.id, legacy_id);
+  assert_eq!(fresh.uri, legacy_uri);
+  let legacy_plain: Option<String> =
+    sqlx::query_scalar("SELECT uri FROM redirect_uris WHERE id = $1")
+      .bind(legacy_id)
+      .fetch_one(&pool)
+      .await?;
+  assert_eq!(legacy_plain.as_deref(), Some(legacy_uri));
 
-  // No second row was created, and the legacy row now carries ciphertext.
-  let after = list(&pool, &keys, true).await?;
-  assert_eq!(after.len(), 1);
-  let stored = sqlx::query("SELECT uri_enc, uri_index FROM redirect_uris")
-    .fetch_one(&pool)
-    .await?;
-  let enc: Option<Vec<u8>> = stored.try_get("uri_enc")?;
-  let index: Option<String> = stored.try_get("uri_index")?;
-  assert!(enc.is_some(), "legacy row must gain uri_enc");
-  assert!(index.is_some(), "legacy row must gain uri_index");
+  // The legacy row now makes the catalog fail closed rather than falling
+  // back to plaintext.
+  let error = expect_err(list(&pool, &keys, true).await, "list with legacy row").await?;
+  assert!(matches!(error, AppError::PiiDecrypt));
   Ok(())
 }
 
@@ -362,28 +361,24 @@ async fn redirect_repo_effective_for_client() -> Result<(), TestError> {
   let (zeta, _) = upsert(
     &pool,
     &keys,
-    false,
     &new_uri("https://c.example.test/zeta", RedirectKind::Authorize, ""),
   )
   .await?;
   let (alpha, _) = upsert(
     &pool,
     &keys,
-    false,
     &new_uri("https://c.example.test/alpha", RedirectKind::Authorize, ""),
   )
   .await?;
   let (dead, _) = upsert(
     &pool,
     &keys,
-    false,
     &new_uri("https://c.example.test/dead", RedirectKind::Authorize, ""),
   )
   .await?;
   let (landing, _) = upsert(
     &pool,
     &keys,
-    false,
     &new_uri(
       "https://c.example.test/landing",
       RedirectKind::PostLogout,
@@ -427,7 +422,6 @@ async fn redirect_repo_corrupt_ciphertext_fails_closed() -> Result<(), TestError
   let (row, _) = upsert(
     &pool,
     &keys,
-    false,
     &new_uri("https://d.example.test/cb", RedirectKind::Authorize, ""),
   )
   .await?;
@@ -435,7 +429,6 @@ async fn redirect_repo_corrupt_ciphertext_fails_closed() -> Result<(), TestError
   let (landing, _) = upsert(
     &pool,
     &keys,
-    false,
     &new_uri(
       "https://d.example.test/landing",
       RedirectKind::PostLogout,

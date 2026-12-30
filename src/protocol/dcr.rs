@@ -273,13 +273,7 @@ pub async fn register_client(
     access_token_format: "opaque".to_owned(),
     registration_access_token_hash: Some(registration_hash),
   };
-  let row = client_repo::insert(
-    stores.pool,
-    &ctx.config.keys,
-    ctx.config.pii_dual_write,
-    &new,
-  )
-  .await?;
+  let row = client_repo::insert(stores.pool, &ctx.config.keys, &new).await?;
 
   for id in &redirect_ids {
     redirect_repo::attach(stores.pool, &client_id, *id, None).await?;
@@ -554,7 +548,6 @@ async fn resolve_redirects(
     let (row, _) = redirect_repo::upsert(
       pool,
       &config.keys,
-      config.pii_dual_write,
       &redirect_repo::NewRedirectUri {
         id: Uuid::new_v4(),
         uri,

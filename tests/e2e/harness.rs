@@ -518,7 +518,7 @@ pub async fn seed_client_bound(
     access_token_format: "opaque".to_owned(),
     registration_access_token_hash: None,
   };
-  client_repo::insert(pool, keys, false, &new).await?;
+  client_repo::insert(pool, keys, &new).await?;
   Ok(())
 }
 
@@ -559,7 +559,7 @@ pub async fn seed_mtls_client(
     access_token_format: "opaque".to_owned(),
     registration_access_token_hash: None,
   };
-  client_repo::insert(&world.pool, &world.state.keys, false, &new).await?;
+  client_repo::insert(&world.pool, &world.state.keys, &new).await?;
   Ok(())
 }
 
@@ -598,7 +598,6 @@ pub async fn seed_entitled_user(
   let created = user_repo::create_user(
     &world.pool,
     &world.state.keys,
-    world.state.config.pii_dual_write,
     &NewUser {
       email: email.to_owned(),
       password_hash: hash,
@@ -609,12 +608,8 @@ pub async fn seed_entitled_user(
   .await?;
   let secret = d_oauth::crypto::totp::generate_secret()
     .map_err(|error| fail(format!("totp secret: {error}")))?;
-  let blob = d_oauth::crypto::totp::encrypt_secret(
-    &world.state.keys,
-    &secret,
-    !world.state.config.pii_dual_write,
-  )
-  .map_err(|error| fail(format!("totp seal: {error}")))?;
+  let blob = d_oauth::crypto::totp::encrypt_secret(&world.state.keys, &secret)
+    .map_err(|error| fail(format!("totp seal: {error}")))?;
   ensure(
     user_repo::set_totp_secret(&world.pool, created.id, &blob).await?,
     "totp enroll must update the user row",
@@ -633,7 +628,6 @@ pub async fn attach_redirect(
   let (row, _) = redirect_repo::upsert(
     pool,
     keys,
-    false,
     &redirect_repo::NewRedirectUri {
       id: uuid::Uuid::new_v4(),
       uri,
@@ -658,7 +652,6 @@ pub async fn attach_post_logout(
   let (row, _) = redirect_repo::upsert(
     pool,
     keys,
-    false,
     &redirect_repo::NewRedirectUri {
       id: uuid::Uuid::new_v4(),
       uri,

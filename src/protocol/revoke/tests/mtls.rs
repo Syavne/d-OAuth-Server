@@ -58,7 +58,7 @@ async fn insert_mtls_client(pool: &sqlx::PgPool, client_id: &str, thumbprint: &s
     access_token_format: "opaque".to_owned(),
     registration_access_token_hash: None,
   };
-  client_repo::insert(pool, &keys, false, &new).await?;
+  client_repo::insert(pool, &keys, &new).await?;
   Ok(())
 }
 

@@ -8,10 +8,9 @@
 //!
 //! The URI itself is PII: it is sealed into `uri_enc` (AES-256-GCM under the
 //! PII key chain) and equality-matched through the keyed blind index
-//! `uri_index` (`"{kid}:{hex}"`), with a legacy-plaintext fallback for rows
-//! whose `uri_index` is still NULL. Plaintext `uri` is written only while
-//! `dual_write` holds. Reads never compare decrypted URIs in SQL; result
-//! sets are ordered by the decrypted URI in Rust.
+//! `uri_index` (`"{kid}:{hex}"`). The legacy plaintext `uri` column is never
+//! read or written by the runtime. Reads never compare decrypted URIs in SQL;
+//! result sets are ordered by the decrypted URI in Rust.
 
 use std::fmt;
 
@@ -119,8 +118,8 @@ pub struct NewRedirectUri<'a> {
 /// Whether [`upsert`] inserted a row or matched an existing one.
 ///
 /// Mirrors the CLI `redirect::upsert` created-vs-updated distinction (`xmax =
-/// 0`): `Created` for a fresh insert, `Updated` for an adopted legacy row, a
-/// partial-index conflict winner, or a re-upsert of an existing row.
+/// 0`): `Created` for a fresh insert, `Updated` for a partial-index conflict
+/// winner or a re-upsert of an existing row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpsertOutcome {
   /// A new catalog row was inserted.
@@ -129,23 +128,15 @@ pub enum UpsertOutcome {
   Updated,
 }
 
-/// Resolve the stored URI: open the ciphertext when present, else use the
-/// legacy plaintext. A non-NULL ciphertext that fails to open never falls
-/// back to plaintext; a row with neither representation fails closed.
+/// Open the stored URI ciphertext. A missing or unopenable blob fails closed
+/// with [`AppError::PiiDecrypt`]; there is no plaintext fallback.
 ///
 /// # Errors
 ///
-/// Returns [`AppError::PiiDecrypt`] when a stored ciphertext fails to open
-/// or when the row carries no usable URI at all.
-fn decrypt_stored_uri(
-  keys: &KeyRing,
-  enc: Option<Vec<u8>>,
-  plain: Option<String>,
-) -> Result<String, AppError> {
-  if let Some(blob) = enc {
-    return open_text(keys, &blob).map_err(|_| AppError::PiiDecrypt);
-  }
-  plain.ok_or(AppError::PiiDecrypt)
+/// Returns [`AppError::PiiDecrypt`] when `uri_enc` is absent or fails to open.
+fn decrypt_stored_uri(keys: &KeyRing, enc: Option<Vec<u8>>) -> Result<String, AppError> {
+  let blob = enc.ok_or(AppError::PiiDecrypt)?;
+  open_text(keys, &blob).map_err(|_| AppError::PiiDecrypt)
 }
 
 /// Sealed form of a URI: ciphertext plus its blind indexes.
@@ -171,29 +162,25 @@ fn seal_uri(keys: &KeyRing, uri: &str) -> Result<SealedUri, AppError> {
   })
 }
 
-/// Re-seal an existing catalog row matched by the dual predicate (blind-index
-/// candidates or legacy plaintext) without touching `description`/`enabled`.
+/// Re-seal an existing catalog row matched by its blind-index candidates
+/// without touching `description`/`enabled`.
 ///
 /// Returns the decrypted row, or `None` when no row matches.
 async fn update_existing(
   pool: &PgPool,
   keys: &KeyRing,
-  dual_write: bool,
   new: &NewRedirectUri<'_>,
 ) -> Result<Option<RedirectUri>, AppError> {
   let kind = new.kind.as_str();
   let sealed = seal_uri(keys, new.uri)?;
-  let plain: Option<&str> = if dual_write { Some(new.uri) } else { None };
   let row = sqlx::query!(
-    "UPDATE redirect_uris SET uri = $1, uri_enc = $2, uri_index = $3, updated_at = now() \
-     WHERE kind = $4 AND (uri_index = ANY($5) OR uri = $6) \
-     RETURNING id, uri, kind, enabled, description, created_by, created_at, updated_at, uri_enc",
-    plain,
+    "UPDATE redirect_uris SET uri_enc = $1, uri_index = $2, updated_at = now() \
+     WHERE kind = $3 AND uri_index = ANY($4) \
+     RETURNING id, kind, enabled, description, created_by, created_at, updated_at, uri_enc",
     sealed.enc,
     sealed.index,
     kind,
     &sealed.candidates,
-    new.uri,
   )
   .fetch_optional(pool)
   .await?;
@@ -201,7 +188,7 @@ async fn update_existing(
     .map(|row| {
       Ok(RedirectUri {
         id: row.id,
-        uri: decrypt_stored_uri(keys, row.uri_enc, row.uri)?,
+        uri: decrypt_stored_uri(keys, row.uri_enc)?,
         kind: row.kind,
         enabled: row.enabled,
         description: row.description,
@@ -215,22 +202,19 @@ async fn update_existing(
 
 /// Upsert a catalog URI by its normalized-exact value and kind.
 ///
-/// The URI is sealed into `uri_enc` and blind-indexed into `uri_index`;
-/// plaintext `uri` is written only while `dual_write` holds. If a row for
-/// `(uri, kind)` already exists — as an indexed row or as a legacy
-/// NULL-index row — it is re-sealed in place and returned with
+/// The URI is sealed into `uri_enc` and blind-indexed into `uri_index`; the
+/// legacy plaintext `uri` column is left NULL. If a row for `(uri, kind)`
+/// already exists by blind index it is re-sealed in place and returned with
 /// [`UpsertOutcome::Updated`] — the passed `id` is used only when the row is
 /// new. `description` and `enabled` are never overwritten, so DCR can
 /// register a dynamic loopback URI without resurrecting an admin-disabled
 /// entry or clobbering its description.
 ///
-/// The write runs in two phases because a legacy row carries a NULL
-/// `uri_index` the partial unique index cannot see: first an `UPDATE` over
-/// the dual predicate, then an `INSERT` whose conflict target carries the
+/// The write runs in two phases: first an `UPDATE` over the blind-index
+/// candidates, then an `INSERT` whose conflict target carries the
 /// partial-index predicate (`WHERE uri_index IS NOT NULL`, required for
-/// index inference — omitting it raises `42P10`). A `23505` from either
-/// unique constraint (a lost insert race against the legacy `(uri, kind)`
-/// constraint or the indexed one) retries the `UPDATE` against the winner.
+/// index inference — omitting it raises `42P10`). A `23505` from a lost
+/// insert race retries the `UPDATE` against the winner.
 ///
 /// # Errors
 ///
@@ -240,26 +224,23 @@ async fn update_existing(
 pub async fn upsert(
   pool: &PgPool,
   keys: &KeyRing,
-  dual_write: bool,
   new: &NewRedirectUri<'_>,
 ) -> Result<(RedirectUri, UpsertOutcome), AppError> {
   let kind = new.kind.as_str();
   let sealed = seal_uri(keys, new.uri)?;
-  let plain: Option<&str> = if dual_write { Some(new.uri) } else { None };
 
-  if let Some(row) = update_existing(pool, keys, dual_write, new).await? {
+  if let Some(row) = update_existing(pool, keys, new).await? {
     return Ok((row, UpsertOutcome::Updated));
   }
   let inserted = sqlx::query!(
-    "INSERT INTO redirect_uris (id, uri, kind, description, created_by, created_at, updated_at, \
+    "INSERT INTO redirect_uris (id, kind, description, created_by, created_at, updated_at, \
        uri_enc, uri_index) \
-     VALUES ($1, $2, $3, $4, $5, now(), now(), $6, $7) \
+     VALUES ($1, $2, $3, $4, now(), now(), $5, $6) \
      ON CONFLICT (uri_index, kind) WHERE uri_index IS NOT NULL \
      DO UPDATE SET updated_at = now() \
-     RETURNING id, uri, kind, enabled, description, created_by, created_at, updated_at, uri_enc, \
+     RETURNING id, kind, enabled, description, created_by, created_at, updated_at, uri_enc, \
        (xmax = 0) AS \"inserted!\"",
     new.id,
-    plain,
     kind,
     new.description,
     new.created_by,
@@ -278,7 +259,7 @@ pub async fn upsert(
       Ok((
         RedirectUri {
           id: row.id,
-          uri: decrypt_stored_uri(keys, row.uri_enc, row.uri)?,
+          uri: decrypt_stored_uri(keys, row.uri_enc)?,
           kind: row.kind,
           enabled: row.enabled,
           description: row.description,
@@ -290,7 +271,7 @@ pub async fn upsert(
       ))
     }
     Err(sqlx::Error::Database(db)) if db.code().as_deref() == Some("23505") => {
-      match update_existing(pool, keys, dual_write, new).await? {
+      match update_existing(pool, keys, new).await? {
         Some(row) => Ok((row, UpsertOutcome::Updated)),
         None => Err(AppError::server_error()),
       }
@@ -312,7 +293,7 @@ pub async fn list(
   include_disabled: bool,
 ) -> Result<Vec<RedirectUri>, AppError> {
   let rows = sqlx::query!(
-    "SELECT id, uri, kind, enabled, description, created_by, created_at, updated_at, uri_enc \
+    "SELECT id, kind, enabled, description, created_by, created_at, updated_at, uri_enc \
      FROM redirect_uris WHERE ($1 OR enabled = true)",
     include_disabled,
   )
@@ -322,7 +303,7 @@ pub async fn list(
   for row in rows {
     uris.push(RedirectUri {
       id: row.id,
-      uri: decrypt_stored_uri(keys, row.uri_enc, row.uri)?,
+      uri: decrypt_stored_uri(keys, row.uri_enc)?,
       kind: row.kind,
       enabled: row.enabled,
       description: row.description,
@@ -352,7 +333,7 @@ pub async fn set_enabled(
 ) -> Result<Option<RedirectUri>, AppError> {
   let row = sqlx::query!(
     "UPDATE redirect_uris SET enabled = $2, updated_at = now() WHERE id = $1 \
-     RETURNING id, uri, kind, enabled, description, created_by, created_at, updated_at, uri_enc",
+     RETURNING id, kind, enabled, description, created_by, created_at, updated_at, uri_enc",
     id,
     enabled,
   )
@@ -362,7 +343,7 @@ pub async fn set_enabled(
     .map(|row| {
       Ok(RedirectUri {
         id: row.id,
-        uri: decrypt_stored_uri(keys, row.uri_enc, row.uri)?,
+        uri: decrypt_stored_uri(keys, row.uri_enc)?,
         kind: row.kind,
         enabled: row.enabled,
         description: row.description,
@@ -500,7 +481,7 @@ pub async fn list_for_client(
   client_id: &str,
 ) -> Result<Vec<RedirectUri>, AppError> {
   let rows = sqlx::query!(
-    "SELECT ru.id, ru.uri, ru.kind, ru.enabled, ru.description, ru.created_by, \
+    "SELECT ru.id, ru.kind, ru.enabled, ru.description, ru.created_by, \
        ru.created_at, ru.updated_at, ru.uri_enc \
      FROM client_redirect_uris AS cru \
      JOIN redirect_uris AS ru ON ru.id = cru.redirect_uri_id \
@@ -513,7 +494,7 @@ pub async fn list_for_client(
   for row in rows {
     uris.push(RedirectUri {
       id: row.id,
-      uri: decrypt_stored_uri(keys, row.uri_enc, row.uri)?,
+      uri: decrypt_stored_uri(keys, row.uri_enc)?,
       kind: row.kind,
       enabled: row.enabled,
       description: row.description,
@@ -543,7 +524,7 @@ pub async fn effective_for_client(
   client_id: &str,
 ) -> Result<Vec<RedirectUri>, AppError> {
   let rows = sqlx::query!(
-    "SELECT ru.id, ru.uri, ru.kind, ru.enabled, ru.description, ru.created_by, \
+    "SELECT ru.id, ru.kind, ru.enabled, ru.description, ru.created_by, \
        ru.created_at, ru.updated_at, ru.uri_enc \
      FROM client_redirect_uris AS cru \
      JOIN redirect_uris AS ru ON ru.id = cru.redirect_uri_id \
@@ -556,7 +537,7 @@ pub async fn effective_for_client(
   for row in rows {
     uris.push(RedirectUri {
       id: row.id,
-      uri: decrypt_stored_uri(keys, row.uri_enc, row.uri)?,
+      uri: decrypt_stored_uri(keys, row.uri_enc)?,
       kind: row.kind,
       enabled: row.enabled,
       description: row.description,
@@ -585,7 +566,7 @@ pub async fn effective_post_logout_for_client(
   client_id: &str,
 ) -> Result<Vec<String>, AppError> {
   let rows = sqlx::query!(
-    "SELECT ru.uri, ru.uri_enc \
+    "SELECT ru.uri_enc \
      FROM client_redirect_uris AS cru \
      JOIN redirect_uris AS ru ON ru.id = cru.redirect_uri_id \
      WHERE cru.client_id = $1 AND ru.enabled = true AND ru.kind = 'post_logout'",
@@ -595,7 +576,7 @@ pub async fn effective_post_logout_for_client(
   .await?;
   let mut uris = Vec::with_capacity(rows.len());
   for row in rows {
-    uris.push(decrypt_stored_uri(keys, row.uri_enc, row.uri)?);
+    uris.push(decrypt_stored_uri(keys, row.uri_enc)?);
   }
   uris.sort();
   Ok(uris)

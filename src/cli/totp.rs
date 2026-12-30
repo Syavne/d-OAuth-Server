@@ -1,4 +1,5 @@
-//! `totp rewrap`: re-wrap v3 TOTP DEKs under the active TOTP-encryption key.
+//! `totp rewrap`: re-wrap v3 TOTP DEKs and upgrade legacy blobs to v3 under
+//! the active TOTP-encryption key.
 //!
 //! A v3 blob is `version(3) || kid_len(1) || kid || wrap_nonce(12) ||
 //! wrapped_dek(32+16) || data_nonce(12) || secret_ct+tag`. Because the data
@@ -6,10 +7,11 @@
 //! row to a new key means unwrapping its per-row DEK with the key named in the
 //! blob and re-wrapping that SAME DEK under the active key: the data nonce and
 //! the secret ciphertext+tag stay byte-identical, and only `kid`, `wrap_nonce`,
-//! and `wrapped_dek` change. The secret plaintext is never decrypted here.
+//! and `wrapped_dek` change.
 //!
-//! Rows already wrapped by the active key are skipped, leaving v1/v2 rows to
-//! `pii backfill` (they have no DEK to re-wrap). A scan processes bounded
+//! Version 1 and 2 blobs carry no DEK to re-wrap; they are decrypted through
+//! the retained legacy path and re-encrypted as a fresh v3 envelope under the
+//! active key. Rows already wrapped by the active key are skipped. A scan processes bounded
 //! batches; each batch runs in its own transaction holding
 //! `pg_advisory_xact_lock` on the connection that owns that transaction, so the
 //! lock and the batch commit/rollback are atomic. The command prints counts
@@ -53,12 +55,13 @@ const REWRAP_LOCK: &str = "d_oauth_totp_rewrap";
 enum RewrapDecision {
   /// Already wrapped by the active key: leave untouched.
   AlreadyActive,
-  /// v1/v2 (or an unknown version): no DEK to re-wrap; `pii backfill` owns it.
-  Legacy,
   /// A v3 blob that cannot be parsed or opened: skipped, never overwritten.
   Malformed,
-  /// The blob re-wrapped under the active key (this exact byte string is stored).
+  /// The v3 blob's DEK re-wrapped under the active key (this exact byte string
+  /// is stored).
   Rewritten(Vec<u8>),
+  /// A v1/v2 blob re-encrypted as a fresh v3 envelope under the active key.
+  UpgradedLegacy(Vec<u8>),
 }
 
 /// Counts from one `totp rewrap` run (plaintext counts, never blob material).
@@ -70,9 +73,10 @@ pub(super) struct RewrapReport {
   pub(super) rewrapped: u64,
   /// v3 rows already wrapped by the active key.
   pub(super) already_active: u64,
-  /// v1/v2 rows left for `pii backfill`.
-  pub(super) legacy: u64,
-  /// v3 rows that could not be parsed or opened (skipped).
+  /// v1/v2 rows upgraded to v3 under the active key.
+  pub(super) upgraded_legacy: u64,
+  /// Rows whose blob could not be parsed or opened, including malformed
+  /// v3 and legacy blobs (skipped).
   pub(super) malformed: u64,
 }
 
@@ -80,13 +84,14 @@ impl fmt::Display for RewrapReport {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     write!(
       f,
-      "totp rewrap: scanned={} rewrapped={} already_active={} skipped_legacy={} skipped_malformed={}",
-      self.scanned, self.rewrapped, self.already_active, self.legacy, self.malformed
+      "totp rewrap: scanned={} rewrapped={} already_active={} upgraded_legacy={} skipped_malformed={}",
+      self.scanned, self.rewrapped, self.already_active, self.upgraded_legacy, self.malformed
     )
   }
 }
 
-/// `totp rewrap`: re-wrap every v3 DEK under the active TOTP key.
+/// `totp rewrap`: re-wrap every v3 DEK and upgrade v1/v2 blobs to v3 under
+/// the active TOTP key.
 ///
 /// # Errors
 /// Returns [`CliError::Crypto`] when no active TOTP key is configured or a
@@ -150,11 +155,16 @@ async fn rewrap_with(pool: &PgPool, keys: &KeyRing) -> Result<RewrapReport, CliE
             .await?;
           report.rewrapped = report.rewrapped.saturating_add(1);
         }
+        RewrapDecision::UpgradedLegacy(new_blob) => {
+          sqlx::query("UPDATE users SET totp_secret_enc = $2 WHERE id = $1")
+            .bind(id)
+            .bind(&new_blob)
+            .execute(&mut *tx)
+            .await?;
+          report.upgraded_legacy = report.upgraded_legacy.saturating_add(1);
+        }
         RewrapDecision::AlreadyActive => {
           report.already_active = report.already_active.saturating_add(1);
-        }
-        RewrapDecision::Legacy => {
-          report.legacy = report.legacy.saturating_add(1);
         }
         RewrapDecision::Malformed => {
           report.malformed = report.malformed.saturating_add(1);
@@ -171,13 +181,15 @@ async fn rewrap_with(pool: &PgPool, keys: &KeyRing) -> Result<RewrapReport, CliE
   Ok(report)
 }
 
-/// Decide what to do with one stored blob: skip a non-v3 or an active-key row,
-/// or re-wrap the DEK onto `active_kid` while preserving the data nonce and
-/// ciphertext+tag.
+/// Decide what to do with one stored blob: skip an active-key v3 row, re-wrap
+/// the DEK onto `active_kid` while preserving the data nonce and ciphertext+tag,
+/// or decrypt a v1/v2 blob through the retained legacy path and re-encrypt it
+/// as v3 under the active key.
 ///
-/// A v3 blob that cannot be parsed, names an unknown key, or fails to unwrap is
-/// reported as [`RewrapDecision::Malformed`] and left untouched — never
-/// overwritten with garbage.
+/// A v3 blob that cannot be parsed, names an unknown key, or fails to unwrap —
+/// or a legacy blob that fails to open — is reported as
+/// [`RewrapDecision::Malformed`] and left untouched, never overwritten with
+/// garbage.
 ///
 /// # Errors
 /// Returns [`CliError::Crypto`] for an active-key derivation, RNG, or sealing
@@ -189,7 +201,15 @@ fn rewrap_v3_blob(
   active_secret: &SecretString,
 ) -> Result<RewrapDecision, CliError> {
   if blob.first().copied() != Some(TOTP_BLOB_V3) {
-    return Ok(RewrapDecision::Legacy);
+    return match crate::crypto::totp::decrypt_secret(keys, blob) {
+      Ok(plaintext) => {
+        let plaintext = Zeroizing::new(plaintext);
+        let upgraded = crate::crypto::totp::encrypt_secret(keys, plaintext.as_str())
+          .map_err(|_| crypto_error("TOTP legacy upgrade failed"))?;
+        Ok(RewrapDecision::UpgradedLegacy(upgraded))
+      }
+      Err(_) => Ok(RewrapDecision::Malformed),
+    };
   }
   let Some(&kid_len_raw) = blob.get(1) else {
     return Ok(RewrapDecision::Malformed);

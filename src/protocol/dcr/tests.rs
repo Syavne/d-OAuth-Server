@@ -164,7 +164,6 @@ async fn seed_redirect(pool: &PgPool, keys: &crate::keys::KeyRing, uri: &str) ->
   redirect_repo::upsert(
     pool,
     keys,
-    false,
     &redirect_repo::NewRedirectUri {
       id: Uuid::new_v4(),
       uri,
@@ -398,30 +397,32 @@ async fn dcr_register_round_trip() -> TestResult {
   .bind(&response.client_id)
   .fetch_one(&harness.pool)
   .await?;
-  let name_plain_present: bool =
-    sqlx::query_scalar("SELECT client_name IS NOT NULL FROM oauth_clients WHERE client_id = $1")
-      .bind(&response.client_id)
-      .fetch_one(&harness.pool)
-      .await?;
   let uris_enc_present: bool = sqlx::query_scalar(
     "SELECT request_uris_enc IS NOT NULL FROM oauth_clients WHERE client_id = $1",
   )
   .bind(&response.client_id)
   .fetch_one(&harness.pool)
   .await?;
-  let uris_plain_present: bool =
-    sqlx::query_scalar("SELECT request_uris IS NOT NULL FROM oauth_clients WHERE client_id = $1")
-      .bind(&response.client_id)
-      .fetch_one(&harness.pool)
-      .await?;
-  if !name_enc_present || name_plain_present {
+  if !name_enc_present {
     return Err(TestError::Unexpected(
       "client_name was not sealed with encrypt-only mode".to_owned(),
     ));
   }
-  if !uris_enc_present || uris_plain_present {
+  if !uris_enc_present {
     return Err(TestError::Unexpected(
       "request_uris was not sealed with encrypt-only mode".to_owned(),
+    ));
+  }
+  let plaintext_absent: bool = sqlx::query_scalar(
+    "SELECT client_name IS NULL AND request_uris IS NULL \
+     FROM oauth_clients WHERE client_id = $1",
+  )
+  .bind(&response.client_id)
+  .fetch_one(&harness.pool)
+  .await?;
+  if !plaintext_absent {
+    return Err(TestError::Unexpected(
+      "DCR registration must leave legacy plaintext columns NULL".to_owned(),
     ));
   }
   Ok(())

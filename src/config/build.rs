@@ -27,6 +27,9 @@ const DEFAULT_KEY_ID: &str = "v1";
 
 impl Config {
   pub(crate) fn build(raw: RawConfig) -> Result<Self, ConfigError> {
+    if raw.pii_dual_write {
+      return Err(ConfigError::PiiDualWriteUnsupported);
+    }
     let environment = raw.environment;
     validate_protected_resources(&raw)?;
     let issuer = parse_issuer(raw.issuer.as_deref())?;
@@ -89,7 +92,6 @@ impl Config {
       cookie_domain,
       cookie_secure,
       allow_open_registration: raw.allow_open_registration,
-      pii_dual_write: raw.pii_dual_write,
       dcr_redirect_policy: raw.dcr_redirect_policy,
       cors_allowed_origins: raw.cors_allowed_origins,
       scope_registry,

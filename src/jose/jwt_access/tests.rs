@@ -391,7 +391,6 @@ async fn jwt_verify_live_rejects_disabled_subject() -> TestResult {
   let record = create_user(
     &pool,
     &keys,
-    false,
     &NewUser {
       email: email.clone(),
       password_hash: hash_secret("correct-horse-01", &params)?,

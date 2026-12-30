@@ -59,15 +59,9 @@ pub async fn update_client(
     software_id: validated.software_id.clone(),
     dpop_bound_access_tokens: validated.dpop_bound,
   };
-  client_repo::update_metadata(
-    stores.pool,
-    &ctx.config.keys,
-    ctx.config.pii_dual_write,
-    client_id,
-    &meta,
-  )
-  .await?
-  .ok_or_else(AppError::invalid_client_bearer)?;
+  client_repo::update_metadata(stores.pool, &ctx.config.keys, client_id, &meta)
+    .await?
+    .ok_or_else(AppError::invalid_client_bearer)?;
 
   redirect_repo::detach_all(stores.pool, client_id)
     .await

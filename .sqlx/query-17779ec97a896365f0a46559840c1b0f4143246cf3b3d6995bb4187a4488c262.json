@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO users\n         (id, email, email_enc, email_index, password_hash, is_admin,\n          must_change_password, password_changed_at, created_at, updated_at)\n       VALUES ($1, $2::text::citext, $3, $4, $5, $6, $7,\n               CASE WHEN $7 THEN NULL ELSE now() END, now(), now())\n       RETURNING id, email::text AS email, email_enc, is_admin,\n                 must_change_password, disabled, totp_enabled, password_changed_at",
+  "query": "INSERT INTO users\n         (id, email_enc, email_index, password_hash, is_admin,\n          must_change_password, password_changed_at, created_at, updated_at)\n       VALUES ($1, $2, $3, $4, $5, $6,\n               CASE WHEN $6 THEN NULL ELSE now() END, now(), now())\n       RETURNING id, email_enc, is_admin,\n                 must_change_password, disabled, totp_enabled, password_changed_at",
   "describe": {
     "columns": [
       {
@@ -16,12 +16,6 @@
       },
       {
         "ordinal": 1,
-        "name": "email",
-        "type_info": "Text",
-        "origin": "Expression"
-      },
-      {
-        "ordinal": 2,
         "name": "email_enc",
         "type_info": "Bytea",
         "origin": {
@@ -32,7 +26,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 2,
         "name": "is_admin",
         "type_info": "Bool",
         "origin": {
@@ -43,7 +37,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 3,
         "name": "must_change_password",
         "type_info": "Bool",
         "origin": {
@@ -54,7 +48,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 4,
         "name": "disabled",
         "type_info": "Bool",
         "origin": {
@@ -65,7 +59,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 5,
         "name": "totp_enabled",
         "type_info": "Bool",
         "origin": {
@@ -76,7 +70,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 6,
         "name": "password_changed_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -90,7 +84,6 @@
     "parameters": {
       "Left": [
         "Uuid",
-        "Text",
         "Bytea",
         "Text",
         "Text",
@@ -100,7 +93,6 @@
     },
     "nullable": [
       false,
-      null,
       true,
       false,
       false,
@@ -109,5 +101,5 @@
       true
     ]
   },
-  "hash": "16dda6ce1d97cfc90378c74045a6601a67f1ad83aa2a3b8e25a67d879f74f82f"
+  "hash": "17779ec97a896365f0a46559840c1b0f4143246cf3b3d6995bb4187a4488c262"
 }

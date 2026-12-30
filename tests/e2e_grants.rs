@@ -697,7 +697,6 @@ async fn e2e_concurrent_device_poll_fail_closed() -> Result<(), TestError> {
   let approver = user_repo::create_user(
     &world.pool,
     &world.state.keys,
-    world.state.config.pii_dual_write,
     &user_repo::NewUser {
       email: "e2e-device-approver@example.test".to_owned(),
       password_hash: "e2e-not-a-login-credential".to_owned(),

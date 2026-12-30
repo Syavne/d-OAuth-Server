@@ -446,6 +446,9 @@ Reference: AES-256-GCM (`ring`), HKDF-SHA256, HMAC-SHA256.
   application with a versioned AES-256-GCM field codec
   (`src/crypto/field.rs`). The key is derived from the PII master key with
   HKDF-SHA256 (info `pii-field-gcm-v1`), never from the TOTP key.
+- The runtime is encrypt-only: writers store only `_enc`/`_index` and never
+  the legacy plaintext columns, and config load rejects the raw dual-write
+  switch when true with `ConfigError::PiiDualWriteUnsupported`.
 - A keyed-HMAC blind index (`{kid}:{hex}`, info `pii-blind-index-v1`) is stored
   for the columns that are looked up or must stay unique: `email_index`, the
   two mTLS indexes, and `uri_index`. Encrypted bytes cannot be compared or made
@@ -808,9 +811,9 @@ exposed; do not skip ahead because a later step looks cheaper.
 2. **TOTP encryption key second.** Make a new key active with the old key
    retained. Existing TOTP blobs stay readable while the old key is retained;
    run `totp rewrap` to re-wrap every v3 per-row DEK under the new key (the data
-   ciphertext is untouched), or re-enroll with `user enroll-totp` before the old
-   key is dropped. Once the old key is removed, a blob still naming it cannot
-   decrypt.
+   ciphertext is untouched) and upgrade v1/v2 blobs to v3, or re-enroll with
+   `user enroll-totp` before the old key is dropped. Once the old key is
+   removed, a blob still naming it cannot decrypt.
 3. **PII field-encryption key third.** Make a new PII key active with the old
    key retained, then run `pii rotate` under a write freeze (the app tier scaled
    to zero). Rotation re-encrypts every `_enc` value and recomputes every blind

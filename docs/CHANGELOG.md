@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 While the version stays below `1.0.0`, a minor bump may carry a breaking change.
 
-## [Unreleased]
+## [0.1.1] - 2026-12-30
 
 ### Added
 
@@ -19,6 +19,30 @@ While the version stays below `1.0.0`, a minor bump may carry a breaking change.
   the exact matching `docs/CHANGELOG.md` section, excluding Markdown reference
   definitions, plus the signed image digest; missing, duplicated, or
   bullet-less sections fail the release job.
+
+### Changed
+
+- Encrypt-only PII runtime: the runtime repositories, DCR/CIMD paths, CLI,
+  startup guard, and TOTP writers now read and write only `_enc`/`_index`
+  columns. The raw `pii_dual_write` key is rejected at config load with
+  `ConfigError::PiiDualWriteUnsupported` when true. `pii backfill` and the
+  `pii verify` plaintext check remain for lagging installations; `pii verify`
+  adds structural checks for required encrypted fields, required blind indexes,
+  and unpaired mTLS fields; `totp rewrap` upgrades v1/v2 blobs to v3. The
+  expansion schema is unchanged and the plaintext columns drop in the contract
+  release.
+- Upgrade note for an existing pre-backfill database: the encrypt-only runtime
+  no longer matches legacy plaintext-only rows, and startup readiness stays
+  `503` while any plaintext PII column remains. Run `pii backfill` and
+  `pii verify` with the app tier quiesced before starting the server, and do not
+  run other mutating CLI commands (`user create`, `admin bootstrap`,
+  `config sync`, `redirect create`) before the backfill: a sealed row created
+  beside a legacy plaintext row carries a distinct blind index, so the later
+  backfill of the legacy row can fail on the partial unique index
+  (`ux_users_email_index`, `ux_redirect_uris_uri_index_kind`, or
+  `ux_oauth_clients_tls_*_index`) until the duplicate is removed manually.
+  Fresh installations and databases that can be erased and rebuilt are
+  unaffected.
 
 ### Removed
 
@@ -474,5 +498,6 @@ backwards-compatible OAuth 2.0 server. The deltas are deliberate: see
   callers stay fail-closed (a `Replay` hit discards its orphan pre-mint and
   rejects with `invalid_grant`).
 
-[Unreleased]: https://github.com/Syavne/d-OAuth-Server/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Syavne/d-OAuth-Server/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/Syavne/d-OAuth-Server/releases/tag/v0.1.1
 [0.1.0]: https://github.com/Syavne/d-OAuth-Server/releases/tag/v0.1.0

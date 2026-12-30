@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO redirect_uris (id, uri, kind, description, created_by, created_at, updated_at, uri_enc, uri_index) VALUES ($1, $2, $3, $4, $5, now(), now(), $6, $7) ON CONFLICT (uri_index, kind) WHERE uri_index IS NOT NULL DO UPDATE SET updated_at = now() RETURNING id, uri, kind, enabled, description, created_by, created_at, updated_at, uri_enc, (xmax = 0) AS \"inserted!\"",
+  "query": "INSERT INTO redirect_uris (id, kind, description, created_by, created_at, updated_at, uri_enc, uri_index) VALUES ($1, $2, $3, $4, now(), now(), $5, $6) ON CONFLICT (uri_index, kind) WHERE uri_index IS NOT NULL DO UPDATE SET updated_at = now() RETURNING id, kind, enabled, description, created_by, created_at, updated_at, uri_enc, (xmax = 0) AS \"inserted!\"",
   "describe": {
     "columns": [
       {
@@ -16,17 +16,6 @@
       },
       {
         "ordinal": 1,
-        "name": "uri",
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "redirect_uris",
-            "name": "uri"
-          }
-        }
-      },
-      {
-        "ordinal": 2,
         "name": "kind",
         "type_info": "Text",
         "origin": {
@@ -37,7 +26,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 2,
         "name": "enabled",
         "type_info": "Bool",
         "origin": {
@@ -48,7 +37,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 3,
         "name": "description",
         "type_info": "Text",
         "origin": {
@@ -59,7 +48,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 4,
         "name": "created_by",
         "type_info": "Uuid",
         "origin": {
@@ -70,7 +59,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 5,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -81,7 +70,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 6,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -92,7 +81,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 7,
         "name": "uri_enc",
         "type_info": "Bytea",
         "origin": {
@@ -103,7 +92,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 8,
         "name": "inserted!",
         "type_info": "Bool",
         "origin": "Expression"
@@ -114,7 +103,6 @@
         "Uuid",
         "Text",
         "Text",
-        "Text",
         "Uuid",
         "Bytea",
         "Text"
@@ -122,7 +110,6 @@
     },
     "nullable": [
       false,
-      true,
       false,
       false,
       false,
@@ -133,5 +120,5 @@
       null
     ]
   },
-  "hash": "91af982bb1418227fed7787bba39e3fab97337e7983061e6ffd7535d2674250c"
+  "hash": "becb47f17826b7d22bf746a899f82c58d1c9edc10b95dce27a74d2e5688f2a55"
 }

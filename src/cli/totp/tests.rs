@@ -101,8 +101,8 @@ async fn totp_rewrap_moves_v3_rows_to_active_key() -> Result<(), TestError> {
   let new_only = ring_with_totp(&[(NEW_ID, NEW_MATERIAL)])?;
 
   let plaintext = crate::cli::secret::generate_totp_secret()?;
-  let v3 = crypto_totp::encrypt_secret(&old, plaintext.as_str(), true)?;
-  let v2 = crypto_totp::encrypt_secret(&old, plaintext.as_str(), false)?;
+  let v3 = crypto_totp::encrypt_secret(&old, plaintext.as_str())?;
+  let v2 = crypto_totp::encrypt_v2(&old, plaintext.as_str())?;
   // A v3 header that names a key but carries no body: malformed, must be skipped.
   let malformed = vec![3u8, 3, b'o', b'l', b'd'];
 
@@ -116,7 +116,7 @@ async fn totp_rewrap_moves_v3_rows_to_active_key() -> Result<(), TestError> {
   let report = rewrap_with(&pool, &full).await?;
   assert_eq!(report.scanned, 3);
   assert_eq!(report.rewrapped, 1);
-  assert_eq!(report.legacy, 1);
+  assert_eq!(report.upgraded_legacy, 1);
   assert_eq!(report.malformed, 1);
   assert_eq!(report.already_active, 0);
 
@@ -145,9 +145,59 @@ async fn totp_rewrap_moves_v3_rows_to_active_key() -> Result<(), TestError> {
     plaintext.as_str()
   );
 
-  // v1/v2 and malformed blobs are skipped and never overwritten.
-  assert_eq!(stored_blob(&pool, v2_id).await?, v2);
+  // The v2 blob is upgraded to a fresh v3 envelope under the active key; a
+  // malformed blob is skipped and never overwritten.
+  let upgraded = stored_blob(&pool, v2_id).await?;
+  assert_ne!(upgraded, v2);
+  assert_eq!(upgraded.first().copied(), Some(3));
+  assert_eq!(
+    crypto_totp::decrypt_secret(&new_only, &upgraded)?.as_str(),
+    plaintext.as_str()
+  );
   assert_eq!(stored_blob(&pool, bad_id).await?, malformed);
+  Ok(())
+}
+
+#[tokio::test]
+async fn totp_rewrap_upgrades_legacy_blob_to_v3() -> Result<(), TestError> {
+  let (_db, pool) = crate::db::test_support::migrated_pool()
+    .await
+    .map_err(|error| TestError::Harness(error.to_string()))?;
+  let old = ring_with_totp(&[(OLD_ID, OLD_MATERIAL)])?;
+  let full = ring_with_totp(&[(NEW_ID, NEW_MATERIAL), (OLD_ID, OLD_MATERIAL)])?;
+  let new_only = ring_with_totp(&[(NEW_ID, NEW_MATERIAL)])?;
+  let plaintext = crate::cli::secret::generate_totp_secret()?;
+  let legacy_v1 = crypto_totp::encrypt_v1_legacy(&old, plaintext.as_str())?;
+  let legacy_v2 = crypto_totp::encrypt_v2(&old, plaintext.as_str())?;
+  let v1_id = Uuid::new_v4();
+  let v2_id = Uuid::new_v4();
+  let malformed_id = Uuid::new_v4();
+  let malformed = vec![2u8, 1, b'x'];
+  insert_user(&pool, v1_id, &legacy_v1).await?;
+  insert_user(&pool, v2_id, &legacy_v2).await?;
+  insert_user(&pool, malformed_id, &malformed).await?;
+
+  let report = rewrap_with(&pool, &full).await?;
+  assert_eq!(report.scanned, 3);
+  assert_eq!(report.upgraded_legacy, 2);
+  assert_eq!(report.rewrapped, 0);
+  assert_eq!(report.already_active, 0);
+  assert_eq!(report.malformed, 1);
+
+  for id in [v1_id, v2_id] {
+    let upgraded = stored_blob(&pool, id).await?;
+    assert_eq!(
+      upgraded.first().copied(),
+      Some(3),
+      "legacy blob must become v3"
+    );
+    assert_eq!(
+      crypto_totp::decrypt_secret(&new_only, &upgraded)?.as_str(),
+      plaintext.as_str(),
+      "upgraded blob must open under the active key alone"
+    );
+  }
+  assert_eq!(stored_blob(&pool, malformed_id).await?, malformed);
   Ok(())
 }
 
@@ -161,7 +211,7 @@ async fn totp_rewrap_is_idempotent() -> Result<(), TestError> {
   let full = ring_with_totp(&[(NEW_ID, NEW_MATERIAL), (OLD_ID, OLD_MATERIAL)])?;
 
   let plaintext = crate::cli::secret::generate_totp_secret()?;
-  let v3 = crypto_totp::encrypt_secret(&old, plaintext.as_str(), true)?;
+  let v3 = crypto_totp::encrypt_secret(&old, plaintext.as_str())?;
   let id = Uuid::new_v4();
   insert_user(&pool, id, &v3).await?;
 

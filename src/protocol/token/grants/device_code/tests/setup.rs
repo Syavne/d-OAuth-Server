@@ -59,7 +59,7 @@ pub(super) async fn insert_client_bound(
     access_token_format: "opaque".to_owned(),
     registration_access_token_hash: None,
   };
-  client_repo::insert(pool, &config.keys, config.pii_dual_write, &new).await?;
+  client_repo::insert(pool, &config.keys, &new).await?;
   Ok(())
 }
 
@@ -81,7 +81,6 @@ pub(super) async fn entitled_user_record(
   let record = user_repo::create_user(
     pool,
     &config.keys,
-    config.pii_dual_write,
     &user_repo::NewUser {
       email,
       password_hash: "grant-device-dummy-hash".to_owned(),

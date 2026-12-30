@@ -6,7 +6,7 @@
 //! commit/rollback are atomic. For each row with a non-null plaintext PII
 //! value the sealed `_enc` (plus `_index` where the column exists) is written
 //! and the plaintext column is nulled; any TOTP blob below v3 is decrypted
-//! with the old path and re-encrypted with `envelope = true`. A stored
+//! with the retained legacy path and re-encrypted as v3. A stored
 //! `_enc` that no longer opens aborts the batch (rollback, plaintext intact)
 //! instead of being overwritten. The command is idempotent: a re-run finds no
 //! plaintext and rewrites nothing.
@@ -31,26 +31,16 @@ const USERS_LOCK: &str = "d_oauth_pii_backfill_users";
 /// Advisory-lock key for the `redirect_uris` batches, stable across processes.
 const REDIRECTS_LOCK: &str = "d_oauth_pii_backfill_redirects";
 
-/// Seal remaining plaintext PII and upgrade TOTP blobs, refusing while
-/// dual-write holds.
+/// Seal remaining plaintext PII and upgrade TOTP blobs to v3.
 ///
 /// # Errors
-/// Returns [`CliError::Input`] while `dual_write` holds (refusal),
-/// [`CliError::Crypto`] when no active PII key is configured, a stored
+/// Returns [`CliError::Crypto`] when no active PII key is configured, a stored
 /// ciphertext cannot be opened (the batch rolls back, plaintext intact), or a
 /// seal fails, and [`CliError::Database`] for PostgreSQL failures.
 pub(super) async fn backfill_with(
   pool: &PgPool,
   keys: &KeyRing,
-  dual_write: bool,
 ) -> Result<BackfillReport, CliError> {
-  if dual_write {
-    return Err(CliError::Input(
-      "pii backfill refused while pii_dual_write=true: cutover order is \
-       dual-write off, scale-to-zero, backfill, verify"
-        .to_owned(),
-    ));
-  }
   if keys.active_pii_key().is_none() {
     return Err(CliError::Crypto(
       "no active PII encryption key configured".to_owned(),
@@ -114,7 +104,7 @@ async fn backfill_users(
       {
         let plaintext =
           decrypt_secret(keys, &blob).map_err(|_| malformed("users.totp_secret_enc"))?;
-        upgraded_totp = Some(encrypt_secret(keys, &plaintext, true).map_err(|_| seal_failed())?);
+        upgraded_totp = Some(encrypt_secret(keys, &plaintext).map_err(|_| seal_failed())?);
       }
       if sealed_email.is_some() {
         sqlx::query(

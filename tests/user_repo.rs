@@ -109,7 +109,6 @@ async fn user_repo_create_and_find_is_case_insensitive() -> TestResult {
   let created = user_repo::create_user(
     &pool,
     &keys,
-    false,
     &new_user("  Alice@Example.COM ", "pw-one", false, false)?,
   )
   .await?;
@@ -125,7 +124,6 @@ async fn user_repo_create_and_find_is_case_insensitive() -> TestResult {
   let duplicate = user_repo::create_user(
     &pool,
     &keys,
-    false,
     &new_user("alice@example.com", "pw-two", false, false)?,
   )
   .await;
@@ -150,7 +148,6 @@ async fn user_repo_verify_password() -> TestResult {
   let user = user_repo::create_user(
     &pool,
     &keys,
-    false,
     &new_user("carol@example.com", "s3cret", false, true)?,
   )
   .await?;
@@ -185,7 +182,6 @@ async fn user_repo_totp_and_recovery_codes() -> TestResult {
   let user = user_repo::create_user(
     &pool,
     &keys,
-    false,
     &new_user("dave@example.com", "pw", false, false)?,
   )
   .await?;
@@ -217,7 +213,6 @@ async fn user_repo_admin_and_password_rotation() -> TestResult {
   let user = user_repo::create_user(
     &pool,
     &keys,
-    false,
     &new_user("erin@example.com", "first", false, true)?,
   )
   .await?;
@@ -264,7 +259,6 @@ async fn user_repo_scope_and_entitlement_round_trip() -> TestResult {
   let user = user_repo::create_user(
     &pool,
     &keys,
-    false,
     &new_user("frank@example.com", "pw", false, false)?,
   )
   .await?;
@@ -340,7 +334,6 @@ async fn user_repo_lockout_gate_rejects_correct_password() -> TestResult {
   user_repo::create_user(
     &pool,
     &keys,
-    false,
     &new_user("gina@example.com", "correct", false, false)?,
   )
   .await?;
@@ -364,18 +357,13 @@ async fn user_repo_lockout_gate_rejects_correct_password() -> TestResult {
 
 /// Encrypt-only writes store ciphertext + blind index and no plaintext.
 #[tokio::test]
-async fn user_repo_email_is_ciphertext_at_rest() -> TestResult {
+async fn user_repo_encrypt_only_write_no_plaintext_column() -> TestResult {
   let pool = postgres_pool().await?;
   let keys = test_ring()?;
   let email = unique_email("cipher");
 
-  let created = user_repo::create_user(
-    &pool,
-    &keys,
-    false,
-    &new_user(&email, "pw-one", false, false)?,
-  )
-  .await?;
+  let created =
+    user_repo::create_user(&pool, &keys, &new_user(&email, "pw-one", false, false)?).await?;
   assert_eq!(created.email, email);
 
   let row: (Option<String>, Option<Vec<u8>>, Option<String>) =
@@ -414,7 +402,6 @@ async fn user_repo_find_by_email_case_insensitive() -> TestResult {
   let created = user_repo::create_user(
     &pool,
     &keys,
-    false,
     &new_user(&email.to_uppercase(), "pw-one", false, false)?,
   )
   .await?;
@@ -434,9 +421,9 @@ async fn user_repo_find_by_email_case_insensitive() -> TestResult {
   Ok(())
 }
 
-/// A legacy row (plaintext set, `email_enc`/`email_index` NULL) is found.
+/// A legacy plaintext-only row is invisible to the encrypt-only runtime.
 #[tokio::test]
-async fn user_repo_finds_legacy_plaintext_row() -> TestResult {
+async fn user_repo_ignores_legacy_plaintext_row() -> TestResult {
   let pool = postgres_pool().await?;
   let keys = test_ring()?;
   let email = unique_email("legacy");
@@ -453,46 +440,60 @@ async fn user_repo_finds_legacy_plaintext_row() -> TestResult {
   .execute(&pool)
   .await?;
 
-  let found = user_repo::find_by_email(&pool, &keys, &email.to_uppercase())
-    .await?
-    .ok_or("legacy plaintext row must be found")?;
-  assert_eq!(found.email, email);
+  assert!(
+    user_repo::find_by_email(&pool, &keys, &email.to_uppercase())
+      .await?
+      .is_none(),
+    "encrypt-only lookup must not fall back to legacy plaintext"
+  );
   assert_eq!(
     user_repo::verify_password(&pool, &keys, &email, "legacy-pw").await?,
-    PasswordVerdict::Matched
+    PasswordVerdict::Unknown,
+    "encrypt-only password verification must not fall back to legacy plaintext"
   );
   Ok(())
 }
 
-/// A duplicate against a legacy NULL-index row is rejected before INSERT.
+/// A legacy plaintext-only row neither blocks nor shadows a new encrypted row.
 #[tokio::test]
-async fn user_repo_rejects_duplicate_vs_legacy_plaintext() -> TestResult {
+async fn user_repo_ignores_legacy_plaintext_duplicate() -> TestResult {
   let pool = postgres_pool().await?;
   let keys = test_ring()?;
   let email = unique_email("legacy-dup");
   let hash = hash_secret("legacy-pw", &fast_params()?)?;
+  let legacy_id = uuid::Uuid::new_v4();
 
   sqlx::query(
     "INSERT INTO users (id, email, password_hash, is_admin, must_change_password,
                         password_changed_at, created_at, updated_at)
      VALUES ($1, $2::text::citext, $3, false, false, now(), now(), now())",
   )
-  .bind(uuid::Uuid::new_v4())
+  .bind(legacy_id)
   .bind(&email)
   .bind(&hash)
   .execute(&pool)
   .await?;
 
-  let duplicate = user_repo::create_user(
+  let created = user_repo::create_user(
     &pool,
     &keys,
-    false,
     &new_user(&email.to_uppercase(), "pw-two", false, false)?,
   )
-  .await;
-  assert!(
-    matches!(duplicate, Err(AppError::DuplicateEmail)),
-    "a duplicate vs a legacy NULL-index row must be rejected"
+  .await?;
+  assert_ne!(created.id, legacy_id);
+  let found = user_repo::find_by_email(&pool, &keys, &email)
+    .await?
+    .ok_or("new encrypted row must be found")?;
+  assert_eq!(found.id, created.id);
+  let legacy_still_plain: Option<String> =
+    sqlx::query_scalar("SELECT email::text FROM users WHERE id = $1")
+      .bind(legacy_id)
+      .fetch_one(&pool)
+      .await?;
+  assert_eq!(
+    legacy_still_plain.as_deref(),
+    Some(email.as_str()),
+    "encrypt-only writer must not touch the legacy row"
   );
   Ok(())
 }
@@ -504,20 +505,9 @@ async fn user_repo_duplicate_maps_to_typed_error() -> TestResult {
   let keys = test_ring()?;
   let email = unique_email("dup");
 
-  user_repo::create_user(
-    &pool,
-    &keys,
-    false,
-    &new_user(&email, "pw-one", false, false)?,
-  )
-  .await?;
-  let duplicate = user_repo::create_user(
-    &pool,
-    &keys,
-    false,
-    &new_user(&email, "pw-two", false, false)?,
-  )
-  .await;
+  user_repo::create_user(&pool, &keys, &new_user(&email, "pw-one", false, false)?).await?;
+  let duplicate =
+    user_repo::create_user(&pool, &keys, &new_user(&email, "pw-two", false, false)?).await;
   let error = match duplicate {
     Err(error) => error,
     Ok(_) => return Err("case-variant duplicate must be rejected".into()),
@@ -543,13 +533,8 @@ async fn user_repo_corrupt_ciphertext_fails_closed() -> TestResult {
   let keys = test_ring()?;
   let email = unique_email("corrupt");
 
-  let created = user_repo::create_user(
-    &pool,
-    &keys,
-    true,
-    &new_user(&email, "pw-one", false, false)?,
-  )
-  .await?;
+  let created =
+    user_repo::create_user(&pool, &keys, &new_user(&email, "pw-one", false, false)?).await?;
   let enc: Vec<u8> = sqlx::query_scalar("SELECT email_enc FROM users WHERE id = $1")
     .bind(created.id)
     .fetch_one(&pool)

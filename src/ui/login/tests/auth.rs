@@ -448,7 +448,6 @@ async fn bind_logout_flow(
   let client = client_repo::insert(
     &h.pool,
     &h.config.keys,
-    false,
     &NewClient {
       id: uuid::Uuid::new_v4(),
       client_id: client_id.to_owned(),
@@ -475,7 +474,6 @@ async fn bind_logout_flow(
   let (row, _) = redirect_repo::upsert(
     &h.pool,
     &h.config.keys,
-    false,
     &redirect_repo::NewRedirectUri {
       id: uuid::Uuid::new_v4(),
       uri: post_logout_uri,

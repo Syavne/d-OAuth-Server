@@ -82,9 +82,6 @@ pub struct Config {
   pub redis: RedisConfig,
   /// Versioned token-pepper and TOTP-encryption keys.
   pub keys: KeyRing,
-  /// Write PII plaintext alongside ciphertext during the rotation window
-  /// (default false: encrypt-only).
-  pub pii_dual_write: bool,
   /// Per-endpoint failure policy.
   pub failure_policy: FailurePolicy,
   /// Token/request lifetimes.
@@ -149,7 +146,6 @@ impl fmt::Debug for Config {
       .field("database", &self.database)
       .field("redis", &self.redis)
       .field("keys", &self.keys)
-      .field("pii_dual_write", &self.pii_dual_write)
       .field("failure_policy", &self.failure_policy)
       .field("ttl", &self.ttl)
       .field("argon2", &self.argon2)
@@ -361,6 +357,10 @@ pub enum ConfigError {
   /// The token and rate-limit key prefixes were identical.
   #[error("redis token and rate-limit key prefixes must differ")]
   RedisKeyPrefixConflict,
+  /// The legacy PII dual-write switch was set to `true`; this release is
+  /// encrypt-only and rejects it at load time.
+  #[error("the legacy PII dual-write switch is unsupported in this encrypt-only release")]
+  PiiDualWriteUnsupported,
   /// The token key prefix lacked the `{state}` hash tag.
   #[error("redis token key prefix must contain the {{state}} hash tag")]
   RedisTokenPrefixHashTag,

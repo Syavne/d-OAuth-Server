@@ -12,9 +12,8 @@
 //! DEK per row, wrapped under HKDF-SHA256(`totp_key`, info `totp-kek-v1`).
 //! The wrap AAD binds the data nonce; the data AAD carries only the format
 //! tag plus version, never the kid, so `totp rewrap` can move a DEK to a new
-//! key without touching the data ciphertext. The writer is version-gated
-//! (`envelope = !pii_dual_write`) so old replicas keep reading v2 during the
-//! rolling upgrade. Version-2 blobs (HKDF `totp-gcm-v2`, empty AAD) and
+//! key without touching the data ciphertext. Every production write uses the
+//! v3 envelope. Version-2 blobs (HKDF `totp-gcm-v2`, empty AAD) and
 //! version-1 blobs (bare `SHA256(totp_key)`) still decrypt. The two
 //! implementations are intentionally small duplicates: `crypto` cannot depend
 //! on `cli`.
@@ -49,10 +48,11 @@ pub const TOTP_DIGITS: u8 = 6;
 pub const USED_CODE_TTL: Duration = Duration::from_secs(180);
 /// Recovery codes minted per enrollment.
 pub const RECOVERY_CODE_COUNT: usize = 10;
-/// Current encrypted-secret blob format version (HKDF-SHA256 writes).
+/// Legacy v2 encrypted-secret blob format version (HKDF-SHA256); decrypt and
+/// test-fixture only, never written in production.
 const TOTP_BLOB_VERSION: u8 = 2;
-/// Envelope-encrypted blob version (per-row DEK): written when the caller
-/// passes `envelope = true`.
+/// Envelope-encrypted blob version (per-row DEK): written by every
+/// production writer.
 const TOTP_BLOB_V3: u8 = 3;
 /// Legacy blob version (bare-`SHA256(totp_key)` writes): decrypt-only.
 const TOTP_BLOB_V1: u8 = 1;
@@ -420,32 +420,22 @@ pub async fn verify_and_claim_with_ring(
   }
 }
 
-/// Encrypt a TOTP secret under the active TOTP-encryption key.
-///
-/// The writer is version-gated for the rolling upgrade: `envelope = false`
-/// (while `pii_dual_write` is on) writes the legacy v2 blob so old replicas
-/// keep reading; `envelope = true` writes the v3 per-row-DEK envelope.
-/// Callers pass `!config.pii_dual_write`.
+/// Encrypt a TOTP secret under the active TOTP-encryption key as a v3
+/// per-row-DEK envelope.
 ///
 /// # Errors
 ///
 /// Returns [`TotpError::Encrypt`] when no TOTP key is configured or the AEAD
 /// fails.
-pub fn encrypt_secret(
-  keys: &KeyRing,
-  plaintext: &str,
-  envelope: bool,
-) -> Result<Vec<u8>, TotpError> {
-  if envelope {
-    encrypt_v3(keys, plaintext)
-  } else {
-    encrypt_v2(keys, plaintext)
-  }
+pub fn encrypt_secret(keys: &KeyRing, plaintext: &str) -> Result<Vec<u8>, TotpError> {
+  encrypt_v3(keys, plaintext)
 }
 
 /// Legacy v2 write: `version(2) || kid_len(1) || kid || nonce(12) ||
-/// ciphertext+tag`, AES-256-GCM under HKDF-SHA256 with empty AAD.
-fn encrypt_v2(keys: &KeyRing, plaintext: &str) -> Result<Vec<u8>, TotpError> {
+/// ciphertext+tag`, AES-256-GCM under HKDF-SHA256 with empty AAD. Kept for
+/// tests that need a pre-v3 fixture.
+#[cfg(test)]
+pub(crate) fn encrypt_v2(keys: &KeyRing, plaintext: &str) -> Result<Vec<u8>, TotpError> {
   let (key_id, secret) = keys.active_totp_key().ok_or(TotpError::Encrypt)?;
   let kid = key_id.as_str().as_bytes();
   if kid.len() > usize::from(u8::MAX) {
@@ -468,6 +458,40 @@ fn encrypt_v2(keys: &KeyRing, plaintext: &str) -> Result<Vec<u8>, TotpError> {
     .map_err(|_| TotpError::Encrypt)?;
   let mut blob = Vec::with_capacity(2 + kid.len() + NONCE_LEN + in_out.len());
   blob.push(TOTP_BLOB_VERSION);
+  blob.push(kid.len() as u8);
+  blob.extend_from_slice(kid);
+  blob.extend_from_slice(&nonce_bytes);
+  blob.extend_from_slice(&in_out);
+  Ok(blob)
+}
+
+/// Legacy v1 write: `version(1) || kid_len(1) || kid || nonce(12) ||
+/// ciphertext+tag`, AES-256-GCM under the bare `SHA256(totp_key)` key with
+/// empty AAD. Kept for tests that need a v1 fixture.
+#[cfg(test)]
+pub(crate) fn encrypt_v1_legacy(keys: &KeyRing, plaintext: &str) -> Result<Vec<u8>, TotpError> {
+  let (key_id, secret) = keys.active_totp_key().ok_or(TotpError::Encrypt)?;
+  let kid = key_id.as_str().as_bytes();
+  if kid.len() > usize::from(u8::MAX) {
+    return Err(TotpError::Encrypt);
+  }
+  let key = derive_key_legacy(secret.expose_secret().as_bytes());
+  let mut nonce_bytes = [0u8; NONCE_LEN];
+  SystemRandom::new()
+    .fill(&mut nonce_bytes)
+    .map_err(|_| TotpError::UnavailableRandomness)?;
+  let sealing =
+    LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &key).map_err(|_| TotpError::Encrypt)?);
+  let mut in_out = plaintext.as_bytes().to_vec();
+  sealing
+    .seal_in_place_append_tag(
+      Nonce::assume_unique_for_key(nonce_bytes),
+      Aad::empty(),
+      &mut in_out,
+    )
+    .map_err(|_| TotpError::Encrypt)?;
+  let mut blob = Vec::with_capacity(2 + kid.len() + NONCE_LEN + in_out.len());
+  blob.push(TOTP_BLOB_V1);
   blob.push(kid.len() as u8);
   blob.extend_from_slice(kid);
   blob.extend_from_slice(&nonce_bytes);

@@ -54,7 +54,6 @@ pub async fn create(
   let record = user_repo::create_user(
     context.pool(),
     &context.config().keys,
-    context.config().pii_dual_write,
     &user_repo::NewUser {
       email: email.clone(),
       password_hash,
@@ -78,11 +77,7 @@ pub async fn enroll_totp(context: &Context, email: &str) -> Result<Enrollment, C
   let email = normalized_email(email)?;
   let id = find_user_id(context, &email).await?;
   let totp_secret = secret::generate_totp_secret()?;
-  let blob = secret::encrypt_totp(
-    context.config(),
-    totp_secret.as_str(),
-    !context.config().pii_dual_write,
-  )?;
+  let blob = secret::encrypt_totp(context.config(), totp_secret.as_str())?;
 
   let updated = user_repo::set_totp_secret(context.pool(), id, &blob)
     .await
@@ -226,7 +221,7 @@ pub async fn list_scopes(context: &Context, email: &str) -> Result<Vec<String>, 
 }
 
 /// Resolve a user id by email through the repository's encrypted lookup
-/// (blind index with a legacy plaintext fallback for rows with no ciphertext).
+/// (blind index only; legacy plaintext-only rows are invisible).
 ///
 /// # Errors
 /// Returns [`CliError::NotFound`] when no such user exists. The message is

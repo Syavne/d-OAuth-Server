@@ -26,26 +26,26 @@ One row per registered client (RFC 7591 / RFC 7592).
 | `client_secret_hash` | `text` | Argon2id hash, never a raw secret. |
 | `client_secret_expires_at` | `timestamptz` | Optional expiry. |
 | `client_id_issued_at` | `timestamptz` | Issue time. |
-| `client_name` | `text` | Display name. Nullable after the PII expansion migration; the backfill blanks it to NULL. |
+| `client_name` | `text` | Legacy plaintext display name. Nullable after the PII expansion migration; never read or written by the encrypt-only runtime, and blanked by the backfill. |
 | `client_name_enc` | `bytea` | Sealed display name (versioned AES-256-GCM). |
 | `grant_types` | `text[]` | Registered grant types. |
 | `response_types` | `text[]` | Registered response types. |
 | `scope` | `text` | Registered scope string. |
 | `token_endpoint_auth_method` | `text` | One of the supported methods. |
 | `jwks` | `jsonb` | Optional inline JWKS. Public by design; never sealed. |
-| `jwks_uri` | `text` | Optional JWKS URL (fetched with the SSRF guard). |
+| `jwks_uri` | `text` | Legacy plaintext JWKS URL; never read or written by the runtime, blanked by the backfill. |
 | `jwks_uri_enc` | `bytea` | Sealed JWKS URL. |
-| `tls_client_auth_subject_dn` | `text` | RFC 8705 subject DN binding. Nullable in the base table. |
+| `tls_client_auth_subject_dn` | `text` | Legacy plaintext RFC 8705 subject DN binding; never read or written by the runtime, blanked by the backfill. |
 | `tls_client_auth_subject_dn_enc` | `bytea` | Sealed subject DN. |
 | `tls_client_auth_subject_dn_index` | `text` | Keyed blind index over the subject DN. |
-| `tls_client_auth_cert_thumbprint` | `text` | RFC 8705 `x5t#S256` binding. Nullable in the base table. |
+| `tls_client_auth_cert_thumbprint` | `text` | Legacy plaintext RFC 8705 `x5t#S256` binding; never read or written by the runtime, blanked by the backfill. |
 | `tls_client_auth_cert_thumbprint_enc` | `bytea` | Sealed certificate thumbprint. |
 | `tls_client_auth_cert_thumbprint_index` | `text` | Keyed blind index over the thumbprint. |
-| `request_uris` | `jsonb` | Pre-registered JAR request URIs. |
+| `request_uris` | `jsonb` | Legacy plaintext JAR request URIs; never read or written by the runtime, blanked by the backfill. |
 | `request_uris_enc` | `bytea` | Sealed request URIs (JSON ciphertext). |
-| `contacts` | `jsonb` | Metadata only. |
+| `contacts` | `jsonb` | Legacy plaintext contacts; never read or written by the runtime, blanked by the backfill. |
 | `contacts_enc` | `bytea` | Sealed contacts (JSON ciphertext). |
-| `software_id` | `text` | Metadata only. |
+| `software_id` | `text` | Legacy plaintext software id; never read or written by the runtime, blanked by the backfill. |
 | `software_id_enc` | `bytea` | Sealed software id. |
 | `active` | `bool` | Soft disable, default true. |
 | `registration_access_token_hash` | `text` | Keyed hash of the RFC 7592 management token. |
@@ -76,7 +76,7 @@ One row per resource owner.
 | Column | Type | Notes |
 | --- | --- | --- |
 | `id` | `uuid` | Primary key. |
-| `email` | `citext` | Case-insensitive email-as-username, unique. Nullable after the PII expansion migration; the backfill blanks it to NULL. |
+| `email` | `citext` | Legacy plaintext case-insensitive email-as-username, unique. Nullable after the PII expansion migration; never read or written by the encrypt-only runtime, and blanked by the backfill. |
 | `email_enc` | `bytea` | Sealed email (versioned AES-256-GCM). |
 | `email_index` | `text` | Keyed blind index over the normalized email. |
 | `password_hash` | `text` | Argon2id PHC string. |
@@ -131,7 +131,7 @@ is unique per `(uri, kind)`.
 | Column | Type | Notes |
 | --- | --- | --- |
 | `id` | `uuid` | Primary key. |
-| `uri` | `text` | Unique per `kind`. Nullable after the PII expansion migration; the backfill blanks it to NULL. |
+| `uri` | `text` | Legacy plaintext URI unique per `kind`. Nullable after the PII expansion migration; never read or written by the encrypt-only runtime, and blanked by the backfill. |
 | `uri_enc` | `bytea` | Sealed URI (versioned AES-256-GCM). |
 | `uri_index` | `text` | Keyed blind index over the URI, per `kind`. |
 | `kind` | `text` | `authorize` (default) or `post_logout`. |
@@ -197,13 +197,13 @@ them, or an operator must install the extension out of band before migrating.
 
 ## PII encryption at rest
 
-The plaintext identifier columns stay in the schema. The PII migration only adds
-the `_enc`/`_index` columns and drops `NOT NULL`; it blanks nothing. The
-plaintext is nulled later by the `pii backfill` cutover (`pii_dual_write=false`,
-app tier scaled to zero), and only then are the columns inert: NULL for every
-row, kept only so version N-1 replicas can still read them during the rollout.
-While `pii_dual_write=true`, writers still store the plaintext alongside the
-sealed value. The live values move into two parallel columns per field:
+The plaintext identifier columns stay in the schema for one more release, but
+the runtime is encrypt-only: it writes only the `_enc`/`_index` columns and
+never reads or writes the legacy plaintext columns. The PII migration only adds
+the `_enc`/`_index` columns and drops `NOT NULL`; it blanks nothing.
+`pii backfill` seals any remaining legacy rows and nulls the plaintext columns,
+and the legacy columns stay only until the contract release drops them. The
+live values move into two parallel columns per field:
 
 - **`_enc` (`bytea`)** holds a versioned AES-256-GCM blob with the framing
   `version(1)=1 || kid_len(1) || kid || nonce(12) || ciphertext+tag`: the format
@@ -265,17 +265,17 @@ The PII encryption rollout follows this lifecycle exactly:
 1. **Expand.** Apply `migrations/1791417600_pii_encryption.sql` with the PII key
    configured. It adds the `_enc`/`_index` columns and their partial unique
    indexes and drops `NOT NULL` on the plaintext columns the backfill blanks.
-2. **Dual-write.** Set `pii_dual_write=true` and roll every replica. New writes
-   seal the value and also write the legacy plaintext, so old replicas keep
-   working.
-3. **Scale-to-zero backfill.** Set `pii_dual_write=false` and scale the app tier
-   to zero, so no write can interleave with the one-shot backfill.
-4. **Backfill.** Run `pii backfill` to seal every remaining plaintext value,
+2. **Scale-to-zero backfill.** Scale the app tier to zero, so no write can
+   interleave with the one-shot backfill.
+3. **Backfill.** Run `pii backfill` to seal every remaining plaintext value,
    blank the plaintext columns, and upgrade TOTP blobs to v3.
-5. **Cutover.** Run `pii verify`, then scale the app tier back up. The startup
-   guard fails closed (readiness `503`) if `pii_dual_write=false` and any
-   blanked plaintext PII column still holds a value.
-6. **Contract (later release).** Dropping the now-inert plaintext columns and
+4. **Verify and deploy.** Run `pii verify`; it must exit 0 (including the
+   structural checks for required encrypted fields, required blind indexes, and
+   paired mTLS fields). Deploy this encrypt-only release: it rejects the legacy
+   dual-write switch at config load with `ConfigError::PiiDualWriteUnsupported`
+   and its startup guard fails closed (readiness `503`) if any blanked plaintext
+   PII column still holds a value.
+5. **Contract (later release).** Dropping the now-inert plaintext columns and
    legacy constraints is a deliberate follow-up release, not part of this
    change. This release renames no column and drops no table or column, though
    it does drop the legacy `ux_redirect_uris_uri` constraint and the `NOT NULL`s

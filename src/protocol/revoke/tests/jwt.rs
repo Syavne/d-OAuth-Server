@@ -494,7 +494,7 @@ async fn insert_client(
     access_token_format: "opaque".to_owned(),
     registration_access_token_hash: None,
   };
-  client_repo::insert(pool, keys, false, &new)
+  client_repo::insert(pool, keys, &new)
     .await
     .map_err(|error| TestError::Unexpected(format!("insert client: {error}")))?;
   Ok(())
@@ -660,7 +660,6 @@ async fn jwt_disabled_subject_inactive() -> TestResult {
   let record = user_repo::create_user(
     &h.pool,
     &h.config.keys,
-    false,
     &NewUser {
       email: email.clone(),
       password_hash: hash_secret("correct-horse-01", &params)

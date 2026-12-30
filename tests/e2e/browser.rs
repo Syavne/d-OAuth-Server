@@ -347,7 +347,6 @@ pub async fn seed_user(
   let created = user_repo::create_user(
     &world.pool,
     &world.state.keys,
-    world.state.config.pii_dual_write,
     &NewUser {
       email: email.to_owned(),
       password_hash: hash,
@@ -358,12 +357,8 @@ pub async fn seed_user(
   .await?;
   let secret = d_oauth::crypto::totp::generate_secret()
     .map_err(|error| fail(format!("totp secret: {error}")))?;
-  let blob = d_oauth::crypto::totp::encrypt_secret(
-    &world.state.keys,
-    &secret,
-    !world.state.config.pii_dual_write,
-  )
-  .map_err(|error| fail(format!("totp seal: {error}")))?;
+  let blob = d_oauth::crypto::totp::encrypt_secret(&world.state.keys, &secret)
+    .map_err(|error| fail(format!("totp seal: {error}")))?;
   ensure(
     user_repo::set_totp_secret(&world.pool, created.id, &blob).await?,
     "totp enroll must update the user row",

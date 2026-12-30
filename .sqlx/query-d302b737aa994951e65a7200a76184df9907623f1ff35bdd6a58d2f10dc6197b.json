@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, email::text AS email, email_enc, is_admin, must_change_password,\n              disabled, totp_enabled, password_changed_at\n         FROM users\n        WHERE email_index = ANY($1)\n           OR (email_enc IS NULL AND email = $2::text::citext)",
+  "query": "SELECT id, email_enc, is_admin, must_change_password,\n              disabled, totp_enabled, password_changed_at\n         FROM users\n        WHERE email_index = ANY($1)",
   "describe": {
     "columns": [
       {
@@ -16,12 +16,6 @@
       },
       {
         "ordinal": 1,
-        "name": "email",
-        "type_info": "Text",
-        "origin": "Expression"
-      },
-      {
-        "ordinal": 2,
         "name": "email_enc",
         "type_info": "Bytea",
         "origin": {
@@ -32,7 +26,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 2,
         "name": "is_admin",
         "type_info": "Bool",
         "origin": {
@@ -43,7 +37,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 3,
         "name": "must_change_password",
         "type_info": "Bool",
         "origin": {
@@ -54,7 +48,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 4,
         "name": "disabled",
         "type_info": "Bool",
         "origin": {
@@ -65,7 +59,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 5,
         "name": "totp_enabled",
         "type_info": "Bool",
         "origin": {
@@ -76,7 +70,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 6,
         "name": "password_changed_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -89,13 +83,11 @@
     ],
     "parameters": {
       "Left": [
-        "TextArray",
-        "Text"
+        "TextArray"
       ]
     },
     "nullable": [
       false,
-      null,
       true,
       false,
       false,
@@ -104,5 +96,5 @@
       true
     ]
   },
-  "hash": "8ca892dd486bcbaffb23e52023edf7e93e7193993f903bbafdc8c82e71cb310c"
+  "hash": "d302b737aa994951e65a7200a76184df9907623f1ff35bdd6a58d2f10dc6197b"
 }

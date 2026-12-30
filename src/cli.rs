@@ -399,17 +399,19 @@ pub enum AdminCommand {
 /// `totp` subcommands.
 #[derive(Debug, Subcommand)]
 pub enum TotpCommand {
-  /// Re-wrap every v3 DEK under the active TOTP-encryption key.
+  /// Re-wrap every v3 DEK and upgrade v1/v2 blobs to v3 under the active
+  /// TOTP-encryption key.
   Rewrap,
 }
 
 /// `pii` subcommands.
 #[derive(Debug, Subcommand)]
 pub enum PiiCommand {
-  /// Seal remaining plaintext PII and upgrade TOTP blobs to v3. Refuses while
-  /// `pii_dual_write=true`; run only with the app tier scaled to zero.
+  /// Seal remaining plaintext PII and upgrade TOTP blobs to v3. Run only
+  /// with the app tier scaled to zero.
   Backfill,
-  /// Report the four cutover checks; exits non-zero when any is dirty.
+  /// Report the cutover and structural checks; exits non-zero when any is
+  /// dirty.
   Verify,
   /// Re-encrypt sealed PII under the active key and recompute blind indexes.
   /// Run under a write freeze with the previous key retained; idempotent.

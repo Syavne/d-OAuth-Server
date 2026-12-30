@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, uri, kind, enabled, description, created_by, created_at, updated_at, uri_enc FROM redirect_uris WHERE ($1 OR enabled = true)",
+  "query": "SELECT id, kind, enabled, description, created_by, created_at, updated_at, uri_enc FROM redirect_uris WHERE ($1 OR enabled = true)",
   "describe": {
     "columns": [
       {
@@ -16,17 +16,6 @@
       },
       {
         "ordinal": 1,
-        "name": "uri",
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "redirect_uris",
-            "name": "uri"
-          }
-        }
-      },
-      {
-        "ordinal": 2,
         "name": "kind",
         "type_info": "Text",
         "origin": {
@@ -37,7 +26,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 2,
         "name": "enabled",
         "type_info": "Bool",
         "origin": {
@@ -48,7 +37,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 3,
         "name": "description",
         "type_info": "Text",
         "origin": {
@@ -59,7 +48,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 4,
         "name": "created_by",
         "type_info": "Uuid",
         "origin": {
@@ -70,7 +59,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 5,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -81,7 +70,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 6,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -92,7 +81,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 7,
         "name": "uri_enc",
         "type_info": "Bytea",
         "origin": {
@@ -110,7 +99,6 @@
     },
     "nullable": [
       false,
-      true,
       false,
       false,
       false,
@@ -120,5 +108,5 @@
       true
     ]
   },
-  "hash": "836082ac97001615cbd9021f0c6694a5761ed0cd42c38318d2f1755cfadf8e3d"
+  "hash": "3ba66b47c1dfc45a04c8b1bc8683dbcb6791cdad2de4408c6aa0ec3f330b9aad"
 }

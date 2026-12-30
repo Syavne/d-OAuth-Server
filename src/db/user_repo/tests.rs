@@ -34,7 +34,6 @@ async fn provision(pool: &PgPool, keys: &KeyRing, email: &str) -> Result<Uuid, T
   let record = create_user(
     pool,
     keys,
-    false,
     &NewUser {
       email: email.to_owned(),
       password_hash: hash_secret("correct-horse-01", &params)?,

@@ -227,7 +227,6 @@ async fn bootstrap_locked(
   let record = user_repo::create_user(
     pool,
     &config.keys,
-    config.pii_dual_write,
     &user_repo::NewUser {
       email: email.to_owned(),
       password_hash: password_hash.to_owned(),

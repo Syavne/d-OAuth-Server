@@ -150,14 +150,14 @@ async fn pii_backfill_encrypts_and_blanks_plaintext() -> Result<(), TestError> {
 
   let mixed_email = "Backfill-Me@Example.Test";
   let canonical = normalize_email(mixed_email);
-  let v2 = crypto_totp::encrypt_secret(&keys, TOTP_SECRET, false)
+  let v2 = crypto_totp::encrypt_v2(&keys, TOTP_SECRET)
     .map_err(|error| TestError::Harness(error.to_string()))?;
   let user_id = Uuid::new_v4();
   insert_user(&pool, user_id, Some(mixed_email), Some(&v2)).await?;
   let client_id = insert_client(&pool, "backfill-client").await?;
   let redirect_id = insert_redirect(&pool, "https://app.example.test/callback").await?;
 
-  let report = backfill_with(&pool, &keys, false)
+  let report = backfill_with(&pool, &keys)
     .await
     .map_err(|error| TestError::Harness(error.to_string()))?;
   assert_eq!(report.users_sealed, 1);
@@ -271,7 +271,7 @@ async fn pii_backfill_is_idempotent() -> Result<(), TestError> {
 
   let user_id = Uuid::new_v4();
   insert_user(&pool, user_id, Some("idem@example.test"), None).await?;
-  let first = backfill_with(&pool, &keys, false)
+  let first = backfill_with(&pool, &keys)
     .await
     .map_err(|error| TestError::Harness(error.to_string()))?;
   assert_eq!(first.users_sealed, 1);
@@ -280,7 +280,7 @@ async fn pii_backfill_is_idempotent() -> Result<(), TestError> {
     .fetch_one(&pool)
     .await?;
 
-  let second = backfill_with(&pool, &keys, false)
+  let second = backfill_with(&pool, &keys)
     .await
     .map_err(|error| TestError::Harness(error.to_string()))?;
   assert_eq!(second.users_sealed, 0, "a re-run must seal zero users");
@@ -360,7 +360,7 @@ async fn pii_verify_rejects_non_v3_totp() -> Result<(), TestError> {
   let (_db, pool) = fresh_pool!()?;
   let keys = test_keys()?;
 
-  let v2 = crypto_totp::encrypt_secret(&keys, TOTP_SECRET, false)
+  let v2 = crypto_totp::encrypt_v2(&keys, TOTP_SECRET)
     .map_err(|error| TestError::Harness(error.to_string()))?;
   insert_user(&pool, Uuid::new_v4(), None, Some(&v2)).await?;
   let report = verify_with(&pool, &keys)
@@ -387,7 +387,7 @@ async fn pii_verify_detects_inconsistent_index() -> Result<(), TestError> {
     .map_err(|error| TestError::Harness(error.to_string()))?;
   sqlx::query(
     "INSERT INTO users (id, email, password_hash, email_enc, email_index, totp_enabled, created_at, updated_at) \
-     VALUES ($1, NULL, 'x', $2, NULL, false, now(), now())",
+     VALUES ($1, NULL, 'x', $2, 'k1:00', false, now(), now())",
   )
   .bind(Uuid::new_v4())
   .bind(&sealed)
@@ -398,8 +398,9 @@ async fn pii_verify_detects_inconsistent_index() -> Result<(), TestError> {
     .map_err(|error| TestError::Harness(error.to_string()))?;
   assert!(
     report.index_mismatch > 0,
-    "a NULL blind index must be counted"
+    "a mismatched blind index must be counted"
   );
+  assert_eq!(report.missing_index, 0);
   assert_eq!(report.undecryptable, 0, "the ciphertext itself still opens");
   assert!(
     ensure_clean(&report).is_err(),
@@ -409,15 +410,87 @@ async fn pii_verify_detects_inconsistent_index() -> Result<(), TestError> {
 }
 
 #[tokio::test]
-async fn pii_backfill_refuses_while_dual_write() -> Result<(), TestError> {
+async fn pii_verify_detects_missing_required_encrypted_field() -> Result<(), TestError> {
   let (_db, pool) = fresh_pool!()?;
   let keys = test_keys()?;
-
-  let refused = backfill_with(&pool, &keys, true).await;
-  assert!(
-    refused.is_err(),
-    "backfill must refuse while pii_dual_write=true"
+  insert_user(&pool, Uuid::new_v4(), Some("plain@example.test"), None).await?;
+  insert_redirect(&pool, "https://missing-enc.example.test/cb").await?;
+  insert_client(&pool, "missing-enc-client").await?;
+  let report = verify_with(&pool, &keys)
+    .await
+    .map_err(|error| TestError::Harness(error.to_string()))?;
+  assert_eq!(
+    report.missing_encrypted, 3,
+    "user email_enc, redirect uri_enc, and client name_enc must be required"
   );
+  assert!(ensure_clean(&report).is_err());
+  Ok(())
+}
+
+#[tokio::test]
+async fn pii_verify_detects_missing_required_index() -> Result<(), TestError> {
+  let (_db, pool) = fresh_pool!()?;
+  let keys = test_keys()?;
+  let sealed_email = seal_text(&keys, "missing-index@example.test")
+    .map_err(|error| TestError::Harness(error.to_string()))?;
+  sqlx::query(
+    "INSERT INTO users (id, email, password_hash, email_enc, email_index, totp_enabled, created_at, updated_at) \
+     VALUES ($1, NULL, 'x', $2, NULL, false, now(), now())",
+  )
+  .bind(Uuid::new_v4())
+  .bind(&sealed_email)
+  .execute(&pool)
+  .await?;
+  let sealed_uri = seal_text(&keys, "https://missing-index.example.test/cb")
+    .map_err(|error| TestError::Harness(error.to_string()))?;
+  sqlx::query(
+    "INSERT INTO redirect_uris (id, uri, uri_enc, uri_index, kind, enabled, description, created_at, updated_at) \
+     VALUES ($1, NULL, $2, NULL, 'authorize', true, '', now(), now())",
+  )
+  .bind(Uuid::new_v4())
+  .bind(&sealed_uri)
+  .execute(&pool)
+  .await?;
+  let report = verify_with(&pool, &keys)
+    .await
+    .map_err(|error| TestError::Harness(error.to_string()))?;
+  assert_eq!(
+    report.missing_index, 2,
+    "user email_index and redirect uri_index must be required"
+  );
+  assert_eq!(report.index_mismatch, 0);
+  assert!(ensure_clean(&report).is_err());
+  Ok(())
+}
+
+#[tokio::test]
+async fn pii_verify_detects_unpaired_mtls_fields() -> Result<(), TestError> {
+  let (_db, pool) = fresh_pool!()?;
+  let keys = test_keys()?;
+  let name =
+    seal_text(&keys, "Unpaired Client").map_err(|error| TestError::Harness(error.to_string()))?;
+  let dn = seal_text(&keys, "CN=unpaired, O=Example")
+    .map_err(|error| TestError::Harness(error.to_string()))?;
+  let thumb_index = blind_index_active(&keys, "UNPAIRED-THUMB");
+  sqlx::query(
+    "INSERT INTO oauth_clients (id, client_id, client_id_issued_at, client_name_enc, grant_types, \
+       response_types, scope, token_endpoint_auth_method, tls_client_auth_subject_dn_enc, \
+       tls_client_auth_cert_thumbprint_index, created_at, updated_at) \
+     VALUES ($1, 'unpaired-mtls-client', now(), $2, ARRAY['authorization_code'], ARRAY['code'], \
+       'api:read', 'tls_client_auth', $3, $4, now(), now())",
+  )
+  .bind(Uuid::new_v4())
+  .bind(&name)
+  .bind(&dn)
+  .bind(&thumb_index)
+  .execute(&pool)
+  .await?;
+  let report = verify_with(&pool, &keys)
+    .await
+    .map_err(|error| TestError::Harness(error.to_string()))?;
+  assert_eq!(report.unpaired_mtls, 2);
+  assert_eq!(report.undecryptable, 0);
+  assert!(ensure_clean(&report).is_err());
   Ok(())
 }
 
@@ -475,7 +548,7 @@ async fn pii_rotate_reencrypts_and_reindexes() -> Result<(), TestError> {
   insert_user(&pool, user_id, Some("Rotate-Me@Example.Test"), None).await?;
   let client_id = insert_client(&pool, "rotate-client").await?;
   let redirect_id = insert_redirect(&pool, "https://app.example.test/rotated").await?;
-  backfill_with(&pool, &old, false)
+  backfill_with(&pool, &old)
     .await
     .map_err(|error| TestError::Harness(error.to_string()))?;
 
@@ -569,7 +642,7 @@ async fn pii_rotate_is_idempotent() -> Result<(), TestError> {
 
   let user_id = Uuid::new_v4();
   insert_user(&pool, user_id, Some("idem-rotate@example.test"), None).await?;
-  backfill_with(&pool, &old, false)
+  backfill_with(&pool, &old)
     .await
     .map_err(|error| TestError::Harness(error.to_string()))?;
   let first = rotate_with(&pool, &rotated)
@@ -659,7 +732,7 @@ async fn pii_backfill_aborts_on_malformed_ciphertext() -> Result<(), TestError> 
     .execute(&pool)
     .await?;
 
-  let failed = backfill_with(&pool, &keys, false).await;
+  let failed = backfill_with(&pool, &keys).await;
   assert!(
     failed.is_err(),
     "a malformed ciphertext must abort the batch"

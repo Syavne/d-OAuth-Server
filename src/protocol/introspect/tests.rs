@@ -142,7 +142,7 @@ async fn insert_client(
     access_token_format: "opaque".to_owned(),
     registration_access_token_hash: None,
   };
-  client_repo::insert(pool, keys, false, &new).await?;
+  client_repo::insert(pool, keys, &new).await?;
   Ok(())
 }
 
@@ -976,7 +976,6 @@ async fn provision_user(h: &Harness, email: &str) -> TestResult<UserRecord> {
     user_repo::create_user(
       &h.pool,
       &h.config.keys,
-      false,
       &NewUser {
         email: email.to_owned(),
         password_hash: hash_secret("correct-horse-01", &params)?,

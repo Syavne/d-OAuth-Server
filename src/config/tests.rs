@@ -505,7 +505,6 @@ fn config_builds_pii_chain() -> Result<(), Box<dyn Error>> {
     "pii_previous_key_id".to_owned(),
     Value::String("v0".to_owned()),
   );
-  map.insert("pii_dual_write".to_owned(), Value::Bool(true));
   let cfg = try_load(&map)?;
   let active = cfg.keys.active_pii_key().ok_or("missing active pii key")?;
   assert_eq!(active.0.as_str(), "v1");
@@ -521,11 +520,20 @@ fn config_builds_pii_chain() -> Result<(), Box<dyn Error>> {
     .map(|(id, _)| id.as_str())
     .collect();
   assert_eq!(ids, vec!["v1", "v0"]);
-  assert!(cfg.pii_dual_write);
-
-  let dual_default = try_load(&base())?;
-  assert!(!dual_default.pii_dual_write);
   Ok(())
+}
+
+#[test]
+fn config_rejects_pii_dual_write_true() {
+  let mut map = base();
+  map.insert("pii_dual_write".to_owned(), Value::Bool(true));
+  assert!(matches!(
+    try_load(&map),
+    Err(ConfigError::PiiDualWriteUnsupported)
+  ));
+  let mut false_map = base();
+  false_map.insert("pii_dual_write".to_owned(), Value::Bool(false));
+  assert!(try_load(&false_map).is_ok());
 }
 
 #[test]

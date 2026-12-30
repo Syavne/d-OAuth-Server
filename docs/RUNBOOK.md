@@ -134,11 +134,11 @@ correlation. No step below writes a secret to a log.
       `invalid_grant` for a token minted before the rotation.
 - [ ] **2. Rotate the TOTP encryption key.** Point
       `D_OAUTH_TOTP_ENCRYPTION_KEY` (or `D_OAUTH_TOTP_ENCRYPTION_KEY_FILE`) at a
-      new value, bump `D_OAUTH_TOTP_KEY_ID`, and roll the replicas. Retain the
-      old key only until every user has re-enrolled.
-- [ ] Re-enroll every TOTP user before dropping the old key:
-      `d-oauth-server user enroll-totp --email <email>`
-      (prints the secret and `otpauth://` URI exactly once).
+      new value, bump `D_OAUTH_TOTP_KEY_ID`, and roll the replicas with the old
+      key retained.
+- [ ] Run `d-oauth-server totp rewrap` to re-wrap every v3 DEK and upgrade any
+      v1/v2 blob to v3 under the new key, then verify with
+      `d-oauth-server pii verify` before dropping the old key.
 - [ ] **3. Rotate the PII field-encryption key.** Point
       `D_OAUTH_PII_ENCRYPTION_KEY` (or `D_OAUTH_PII_ENCRYPTION_KEY_FILE`) at a
       new value, bump `D_OAUTH_PII_KEY_ID`, and roll the replicas with the old
@@ -182,7 +182,10 @@ correlation. No step below writes a secret to a log.
 
 - Do not rotate the TOTP key before the pepper: the pepper step is the only one
   that retires live opaque tokens the dump cannot reconstruct.
-- Do not remove the old TOTP key before every user has re-enrolled.
+- Do not remove the old TOTP key before `d-oauth-server totp rewrap` has
+  re-wrapped every v3 DEK and upgraded every v1/v2 blob under the new key and
+  `d-oauth-server pii verify` reports clean; re-enrollment with `user
+  enroll-totp` is only a fallback for a blob reported malformed.
 - Do not relax the fail-closed policy to keep the security endpoints up.
 - Do not paste the leaked registration tokens, client secrets, or the pepper
   into a ticket, chat, or log.

@@ -187,7 +187,7 @@ pub enum AppError {
     #[source]
     source: Box<dyn StdError + Send + Sync>,
   },
-  /// A unique email collided (pre-check or `ux_users_email[_index]` 23505).
+  /// A unique email collided (pre-check or `ux_users_email_index` 23505).
   ///
   /// Payload-free by construction (unit variant): no email ever reaches a
   /// log, a metric label, or an HTTP body through this variant.
@@ -199,8 +199,8 @@ pub enum AppError {
   /// database-outage 503 by the variant. Payload-free by construction.
   #[error("PII field cannot be decrypted")]
   PiiDecrypt,
-  /// A client mTLS identity collided (pre-check or `ux_oauth_clients_tls_*`
-  /// 23505).
+  /// A client mTLS identity collided (pre-check or the two mTLS `_index`
+  /// unique constraints' 23505).
   ///
   /// Payload-free by construction (unit variant): no DN or thumbprint value
   /// ever reaches a log, a metric label, or an HTTP body through this variant.
@@ -499,9 +499,9 @@ impl From<sqlx::Error> for AppError {
   /// server shutdown mid-query) render `503 temporarily_unavailable` (fail
   /// closed, matching the Redis mapping); a unique violation on the
   /// user-email constraints renders the payload-free [`AppError::DuplicateEmail`];
-  /// a unique violation on any client mTLS identity constraint (legacy
-  /// plaintext or blind-index) renders the payload-free
-  /// [`AppError::DuplicateClientIdentity`]; every other genuine query or
+  /// a unique violation on any client mTLS blind-index constraint renders
+  /// the payload-free [`AppError::DuplicateClientIdentity`]; every other
+  /// genuine query or
   /// logic failure stays a masked `server_error` that never leaks database text.
   fn from(source: sqlx::Error) -> Self {
     match source {
@@ -513,10 +513,7 @@ impl From<sqlx::Error> for AppError {
       }
       sqlx::Error::Database(db)
         if db.code().as_deref() == Some("23505")
-          && matches!(
-            db.constraint(),
-            Some("ux_users_email") | Some("ux_users_email_index")
-          ) =>
+          && matches!(db.constraint(), Some("ux_users_email_index")) =>
       {
         Self::DuplicateEmail
       }
@@ -524,9 +521,7 @@ impl From<sqlx::Error> for AppError {
         if db.code().as_deref() == Some("23505")
           && matches!(
             db.constraint(),
-            Some("ux_oauth_clients_tls_subject_dn")
-              | Some("ux_oauth_clients_tls_cert_thumbprint")
-              | Some("ux_oauth_clients_tls_subject_dn_index")
+            Some("ux_oauth_clients_tls_subject_dn_index")
               | Some("ux_oauth_clients_tls_cert_thumbprint_index")
           ) =>
       {

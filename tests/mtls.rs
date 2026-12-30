@@ -17,6 +17,7 @@ use std::{net::SocketAddr, sync::Arc};
 
 use certs::FixtureError;
 use d_oauth::{
+  crypto::field::{blind_index_active, seal_text},
   db::client_repo::{self, Client, NewClient},
   error::{AppError, OAuthErrorCode},
   keys::{KeyId, KeyRing},
@@ -149,20 +150,37 @@ async fn insert_mtls_client(
   dn: Option<&str>,
   thumbprint: Option<&str>,
 ) -> TestResult {
+  let keys = test_keys()?;
+  let name_enc =
+    seal_text(&keys, "mTLS Test").map_err(|error| TestError::Setup(error.to_string()))?;
+  let dn_enc = dn
+    .map(|value| seal_text(&keys, value))
+    .transpose()
+    .map_err(|error| TestError::Setup(error.to_string()))?;
+  let dn_index = dn.map(|value| blind_index_active(&keys, value));
+  let thumb_enc = thumbprint
+    .map(|value| seal_text(&keys, value))
+    .transpose()
+    .map_err(|error| TestError::Setup(error.to_string()))?;
+  let thumb_index = thumbprint.map(|value| blind_index_active(&keys, value));
   sqlx::query(
-    "INSERT INTO oauth_clients (id, client_id, client_id_issued_at, client_name,
+    "INSERT INTO oauth_clients (id, client_id, client_id_issued_at, client_name_enc,
        grant_types, response_types, scope, token_endpoint_auth_method,
-       tls_client_auth_subject_dn, tls_client_auth_cert_thumbprint,
+       tls_client_auth_subject_dn_enc, tls_client_auth_subject_dn_index,
+       tls_client_auth_cert_thumbprint_enc, tls_client_auth_cert_thumbprint_index,
        created_at, updated_at)
-     VALUES ($1, $2, now(), 'mTLS Test',
-       ARRAY['client_credentials'], ARRAY['token'], 'api:read', $3, $4, $5,
+     VALUES ($1, $2, now(), $3,
+       ARRAY['client_credentials'], ARRAY['token'], 'api:read', $4, $5, $6, $7, $8,
        now(), now())",
   )
   .bind(uuid::Uuid::new_v4())
   .bind(client_id)
+  .bind(&name_enc)
   .bind(method)
-  .bind(dn)
-  .bind(thumbprint)
+  .bind(dn_enc)
+  .bind(dn_index)
+  .bind(thumb_enc)
+  .bind(thumb_index)
   .execute(pool)
   .await?;
   Ok(())
@@ -485,7 +503,6 @@ async fn mtls_subject_dn_select() -> TestResult {
   client_repo::insert(
     &pool,
     &keys,
-    false,
     &NewClient {
       id: uuid::Uuid::new_v4(),
       client_id: "mtls-enc-dn".to_owned(),

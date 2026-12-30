@@ -417,7 +417,7 @@ async fn seed_pkjwt_client(world: &World, jwks: Value) -> Result<(), TestError> 
     access_token_format: "opaque".to_owned(),
     registration_access_token_hash: None,
   };
-  client_repo::insert(&world.pool, &world.state.keys, false, &new).await?;
+  client_repo::insert(&world.pool, &world.state.keys, &new).await?;
   attach_redirect(
     &world.pool,
     &world.state.keys,

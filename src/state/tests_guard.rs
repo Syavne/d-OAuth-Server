@@ -1,9 +1,8 @@
 //! `test(health)` startup-guard suite: fail-closed PII transition state.
 //!
 //! The guard is computed once in [`AppState::connect`], never per probe: with
-//! `pii_dual_write=false` and any legacy plaintext PII column still non-NULL,
-//! readiness is 503 until the backfill blanks the columns and the process
-//! restarts.
+//! any legacy plaintext PII column still non-NULL, readiness is 503 until the
+//! backfill blanks the columns and the process restarts.
 
 use std::sync::Arc;
 
@@ -106,17 +105,13 @@ async fn startup_guard_blocks_encrypt_only_with_legacy_plaintext() -> TestResult
   let redis_url = test_redis_url();
   super::MIGRATOR.run(&admin).await?;
   seed_legacy(&admin).await?;
-  // Helper level: encrypt-only sees the legacy plaintext; dual-write exempts.
-  assert!(super::probe_transition_unsafe(&admin, false).await?);
-  assert!(!super::probe_transition_unsafe(&admin, true).await?);
+  // Helper level: encrypt-only sees the legacy plaintext.
+  assert!(super::probe_transition_unsafe(&admin).await?);
   // Every covered column keeps the guard set until the last one is blanked.
   for (index, blank) in BLANKS.iter().enumerate() {
     sqlx::query(*blank).execute(&admin).await?;
     let remaining = BLANKS.len() - index - 1;
-    assert_eq!(
-      super::probe_transition_unsafe(&admin, false).await?,
-      remaining > 0
-    );
+    assert_eq!(super::probe_transition_unsafe(&admin).await?, remaining > 0);
   }
   // Startup level: a legacy row present at connect time makes ready 503.
   seed_legacy(&admin).await?;
@@ -135,10 +130,10 @@ async fn startup_guard_ok_when_backfilled() -> TestResult {
   let redis_url = test_redis_url();
   super::MIGRATOR.run(&admin).await?;
   // Fresh install: no rows at all.
-  assert!(!super::probe_transition_unsafe(&admin, false).await?);
+  assert!(!super::probe_transition_unsafe(&admin).await?);
   // Fully backfilled: plaintext NULL beside ciphertext.
   seed_backfilled(&admin).await?;
-  assert!(!super::probe_transition_unsafe(&admin, false).await?);
+  assert!(!super::probe_transition_unsafe(&admin).await?);
   admin.close().await;
   let config = test_config(&pg_url, single_redis_block(&redis_url))?;
   let state = AppState::connect(Arc::new(config)).await?;

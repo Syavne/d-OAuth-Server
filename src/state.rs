@@ -141,7 +141,7 @@ impl AppState {
     let keys = Arc::new(config.keys.clone());
     // Fail-closed PII transition guard, computed once here and never per
     // probe: encrypt-only over un-backfilled plaintext must not serve.
-    let transition_unsafe = probe_transition_unsafe(&pool, config.pii_dual_write).await?;
+    let transition_unsafe = probe_transition_unsafe(&pool).await?;
     Ok(Self {
       pool,
       redis,
@@ -167,8 +167,8 @@ impl AppState {
 
 /// Whether encrypt-only mode would serve over un-backfilled plaintext PII.
 ///
-/// Returns `!pii_dual_write && any blanked plaintext PII column is still
-/// non-NULL`, covering exactly the columns `pii backfill` blanks:
+/// Returns whether any blanked plaintext PII column is still non-NULL,
+/// covering exactly the columns `pii backfill` blanks:
 /// `users.email`, seven `oauth_clients` metadata columns, and
 /// `redirect_uris.uri`. A runtime `sqlx::query` on purpose: no `.sqlx` cache
 /// entry is needed. A fresh install (no rows) reports safe.
@@ -180,13 +180,7 @@ impl AppState {
 /// fails only because the columns do not exist yet (`42703`/`42P01`) is the
 /// same skip; any other failure is [`StateError::Database`] (fail closed,
 /// never a silent cached "unsafe").
-pub(crate) async fn probe_transition_unsafe(
-  pool: &sqlx::PgPool,
-  pii_dual_write: bool,
-) -> Result<bool, StateError> {
-  if pii_dual_write {
-    return Ok(false);
-  }
+pub(crate) async fn probe_transition_unsafe(pool: &sqlx::PgPool) -> Result<bool, StateError> {
   let table_present: bool = sqlx::query_scalar("SELECT to_regclass('public.users') IS NOT NULL")
     .fetch_one(pool)
     .await

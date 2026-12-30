@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT disabled FROM users\n         WHERE email_index = ANY($1)\n            OR (email_enc IS NULL AND email = $2::text::citext)",
+  "query": "SELECT disabled FROM users\n         WHERE email_index = ANY($1)",
   "describe": {
     "columns": [
       {
@@ -17,13 +17,12 @@
     ],
     "parameters": {
       "Left": [
-        "TextArray",
-        "Text"
+        "TextArray"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "c3d1b3b177daf4a4b62eede8e75d810f56f6d976f07acf9fc4a1f3846d2e1c24"
+  "hash": "7daf4d2ec4968b38bb7d9465fcb2d46997659b7d7b8524904b012fd0f802ec4f"
 }

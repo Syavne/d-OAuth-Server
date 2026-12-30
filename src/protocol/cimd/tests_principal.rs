@@ -1302,7 +1302,6 @@ async fn cimd_registered_row_wins_over_document() -> TestResult {
   client_repo::insert(
     &h.pool,
     &h.ring,
-    false,
     &NewClient {
       id: uuid::Uuid::new_v4(),
       client_id: url.clone(),
@@ -1484,7 +1483,6 @@ async fn cimd_inactive_url_row_never_fetches() -> TestResult {
   client_repo::insert(
     &h.pool,
     &h.ring,
-    false,
     &NewClient {
       id: uuid::Uuid::new_v4(),
       client_id: url.clone(),
@@ -1557,7 +1555,6 @@ async fn cimd_inactive_registered_row_is_dead() -> TestResult {
   client_repo::insert(
     &h.pool,
     &h.ring,
-    false,
     &NewClient {
       id: uuid::Uuid::new_v4(),
       client_id: url.clone(),

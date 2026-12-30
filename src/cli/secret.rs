@@ -2,10 +2,9 @@
 //! encryption, and ES256 keygen.
 //!
 //! Nothing here ever logs or prints a secret. TOTP secrets use the same blob
-//! format as [`crate::crypto::totp`]: the writer is version-gated, emitting the
-//! v3 per-row-DEK envelope when `envelope = true` and the legacy v2
-//! HKDF-SHA256 blob (info `totp-gcm-v2`) otherwise. Version-3 blobs wrap a
-//! random DEK under HKDF-SHA256 (`totp-kek-v1`) and seal the data with a fixed
+//! format as [`crate::crypto::totp`]: every production write emits the v3
+//! per-row-DEK envelope, then version-3 blobs wrap a random DEK under
+//! HKDF-SHA256 (`totp-kek-v1`) and seal the data with a fixed
 //! AAD that never names the kid, so `totp rewrap` can move a DEK to a new key
 //! without touching the ciphertext. Version-2 and legacy version-1
 //! (bare `SHA256(totp_key)`) blobs still decrypt. The two implementations are
@@ -30,14 +29,16 @@ use zeroize::Zeroizing;
 use super::context::CliError;
 use crate::config::Config;
 
-/// Legacy v2 blob version (HKDF-SHA256 writes while `pii_dual_write` is on).
+/// Legacy v2 blob version (HKDF-SHA256); test-only fixture.
+#[cfg(test)]
 const TOTP_BLOB_VERSION: u8 = 2;
-/// Envelope blob version (per-row DEK): written when `envelope = true`.
+/// Envelope blob version (per-row DEK): written by every production writer.
 const TOTP_BLOB_V3: u8 = 3;
 /// Legacy blob version (bare-`SHA256(totp_key)` writes): decrypt-only.
 #[cfg(test)]
 const TOTP_BLOB_V1: u8 = 1;
 /// HKDF domain-separation label binding the derived key to TOTP AES-GCM use.
+#[cfg(test)]
 const HKDF_INFO: &[u8] = b"totp-gcm-v2";
 /// HKDF domain-separation label for the key-encryption key that wraps v3 DEKs.
 const KEK_INFO: &[u8] = b"totp-kek-v1";
@@ -96,27 +97,21 @@ pub fn token_hash(config: &Config, token: &str) -> Result<String, CliError> {
   Ok(hash.to_storage_string())
 }
 
-/// Encrypt a TOTP secret with the active TOTP-encryption key.
-///
-/// The writer is version-gated: `envelope = false` (while `pii_dual_write` is
-/// on) writes the legacy v2 blob so old replicas keep reading; `envelope =
-/// true` writes the v3 per-row-DEK envelope. Callers pass
-/// `!config.pii_dual_write`.
+/// Encrypt a TOTP secret with the active TOTP-encryption key as a v3
+/// per-row-DEK envelope.
 ///
 /// # Errors
 /// Returns [`CliError::Crypto`] when no TOTP key is configured or the AEAD
 /// fails.
-pub fn encrypt_totp(config: &Config, plaintext: &str, envelope: bool) -> Result<Vec<u8>, CliError> {
-  if envelope {
-    encrypt_v3(config, plaintext)
-  } else {
-    encrypt_v2(config, plaintext)
-  }
+pub fn encrypt_totp(config: &Config, plaintext: &str) -> Result<Vec<u8>, CliError> {
+  encrypt_v3(config, plaintext)
 }
 
 /// Legacy v2 write: `version(2) || kid_len(1) || kid || nonce(12) ||
-/// ciphertext+tag`, AES-256-GCM under HKDF-SHA256 with empty AAD.
-fn encrypt_v2(config: &Config, plaintext: &str) -> Result<Vec<u8>, CliError> {
+/// ciphertext+tag`, AES-256-GCM under HKDF-SHA256 with empty AAD. Kept for
+/// tests that need a pre-v3 fixture.
+#[cfg(test)]
+pub(crate) fn encrypt_v2(config: &Config, plaintext: &str) -> Result<Vec<u8>, CliError> {
   let (key_id, secret) = config
     .keys
     .active_totp_key()
@@ -438,6 +433,7 @@ pub fn generate_es256() -> Result<KeypairPem, CliError> {
   })
 }
 
+#[cfg(test)]
 fn derive_key(totp_key: &[u8]) -> Result<[u8; KEY_LEN], ring::error::Unspecified> {
   derive_labeled(totp_key, HKDF_INFO)
 }
