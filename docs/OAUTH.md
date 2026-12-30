@@ -493,6 +493,14 @@ introspection remains audience-agnostic. The caller is authenticated before the
 §6.2), `Bearer` for an unbound or mTLS-only access token, and omitted for a
 refresh token.
 
+Active JWT introspection responses carry `iss` and `jti` from the verified
+token claims (RFC 9068 §4); RFC 7662 §2.2 defines these optional response
+members. `iss` equals the configured issuer. Opaque active responses omit
+both members, and an inactive response is always exactly
+`{"active": false}`. The `jti` is returned only to the client that owns the
+token — the caller already holds the presented JWT — while the allowlist at
+rest stores only `jti_hash`.
+
 ### `invalid_target` and `invalid_grant`
 
 | Situation | Error |

@@ -12,11 +12,10 @@
 //! `user_id` → `subject`, `dpop_jkt` → `cnf` (REQUIRED for public clients;
 //! empty only for unconstrained confidential grants), `method` is invariantly
 //! `S256` (non-S256 challenges are rejected before issuance, so no column is
-//! needed). GAP (filed in `.omo/evidence/task-27-rust-oauth21-server.md`):
-//! `CodeRecord` has no `auth_time`/`iss` columns, so those values are echoed
-//! (`iss` in the redirect) but not persisted; extending the record is owned by
-//! task 12 once it is free, and the redemption handler (task 31) must source
-//! `auth_time` from the session/pending record until then.
+//! needed). Limitation: `CodeRecord` has no `auth_time`/`iss` fields, so those
+//! values are echoed (`iss` in the redirect) but not persisted; extending the
+//! record must keep sourcing `auth_time` from the session/pending record
+//! until then.
 
 use std::{fmt, time::Duration};
 

@@ -8,6 +8,23 @@ While the version stays below `1.0.0`, a minor bump may carry a breaking change.
 
 ## [Unreleased]
 
+### Added
+
+- Active JWT token introspection responses include the verified `iss` and
+  `jti` claims from the JWT (RFC 9068 §4); RFC 7662 §2.2 defines these
+  optional introspection members. Opaque active responses keep their shape and
+  inactive responses remain exactly `{"active": false}`. `IntrospectionResponse`
+  `Debug` redacts `jti` and `sub`.
+- Release notes for `v*` tags are rendered by `scripts/release_notes.py` from
+  the exact matching `docs/CHANGELOG.md` section, excluding Markdown reference
+  definitions, plus the signed image digest; missing, duplicated, or
+  bullet-less sections fail the release job.
+
+### Removed
+
+- Stale early-build `TODO(task N)` markers, the archived plan path, and the
+  unused `app()` skeleton with its `crate_builds` smoke test.
+
 ## [0.1.0] - 2026-12-29
 
 The first release. This is an OAuth 2.1-only authorization server, not a

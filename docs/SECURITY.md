@@ -221,7 +221,8 @@ Threat model for the signer:
   `Config` and `JwtSigningKey` print only the key id and algorithm; `/jwks.json`
   carries public coordinates only (`kid`, `kty`, `crv`, `x`, and `y` for EC).
   `JwtClaims`'s `Debug` redacts the PII `sub` and the raw `jti`; only public
-  claim members print.
+  claim members print, and `IntrospectionResponse`'s `Debug` redacts the same
+  two members.
 - Rotation is verify-only for the old key: the current key signs, every
   `jwt_signing_previous_keys` entry verifies. Kids must be distinct, and a
   previous key cannot be configured without a current key. Retain the old key at
@@ -229,6 +230,11 @@ Threat model for the signer:
   by default). The JWKS route advertises current first, then retained keys, and
   intermediaries may cache that document for 300 s, so a removed key can remain
   visible for up to that window.
+
+The active JWT introspection response includes the verified `iss` and `jti`,
+returned only to the client that owns the token (the caller already holds the
+presented JWT); the allowlist at rest still stores only `jti_hash`, and the
+response's `Debug` redacts `jti` and `sub` so logs and traces never carry them.
 
 Revocation is an allowlist, not a denylist. Every minted JWT writes a
 `jwt:<jti-hash>` marker (fields `grant_id`, `client_id`, `subject`; TTL equal to

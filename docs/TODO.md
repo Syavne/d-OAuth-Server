@@ -35,29 +35,6 @@ No open CIMD -03 conformance items remain.
 
 ## P3: accuracy and optional additions
 
-### TODO-14: complete JWT introspection claims
-
-Status: open, low priority
-
-Row: `X-07`
-
-RFC 9068 section 4 says the introspection response for a JWT access token
-SHOULD carry the token's claims. This response carries `aud`, `scope`,
-`client_id`, `sub`, `exp`, `iat`, `cnf`, and `act`, but not `iss` or `jti`.
-
-Evidence: `src/protocol/introspect.rs` (`IntrospectionResponse`).
-
-Change:
-
-- [ ] Add `iss` and `jti` for active tokens (JWT tokens at minimum; for opaque
-      tokens they are optional).
-- [ ] Keep an inactive response to `{"active": false}` only.
-
-Acceptance:
-
-- [ ] Introspection test asserts `iss` equals the configured issuer and `jti`
-      is present for a JWT access token.
-
 ### TODO-15: DPoP nonce and `dpop_bound_access_tokens_required` (optional)
 
 Status: watch, not scheduled

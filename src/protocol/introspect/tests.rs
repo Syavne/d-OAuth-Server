@@ -1400,6 +1400,17 @@ async fn mint_jwt(
   Ok(minted.access_token)
 }
 
+/// Decode the payload claims of a compact JWT without verifying it (test-only
+/// helper for comparing response fields against the minted claims).
+fn decode_jwt_claims(token: &str) -> TestResult<JwtClaims> {
+  let payload = token
+    .split('.')
+    .nth(1)
+    .ok_or("compact JWT must carry a payload segment")?;
+  let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload)?;
+  Ok(serde_json::from_slice(&bytes)?)
+}
+
 /// Flip the first signature character so the token still parses but the
 /// signature breaks (flipping the last char trips base64 padding instead).
 fn tamper_signature(token: &str) -> String {
@@ -1503,10 +1514,19 @@ async fn test_introspect_dual_path() -> TestResult {
   let ttl = i64::try_from(h.config.ttl.access.as_secs())?;
   assert_eq!(exp - iat, ttl, "the JWT window rides the claims");
   assert_eq!(response.act, None, "a JWT carries no sidecar act");
+  let claims = decode_jwt_claims(&jwt)?;
+  assert_eq!(response.iss.as_deref(), Some(h.config.issuer.as_str()));
+  assert_eq!(response.jti.as_deref(), Some(claims.jti.as_str()));
   let json = serde_json::to_value(&response)?;
-  assert!(
-    json.get("jti").is_none(),
-    "the allowlist jti must never leak into the response"
+  assert_eq!(
+    json.get("iss").and_then(Value::as_str),
+    Some(h.config.issuer.as_str()),
+    "the verified iss must be serialized"
+  );
+  assert_eq!(
+    json.get("jti").and_then(Value::as_str),
+    Some(claims.jti.as_str()),
+    "the verified jti must be serialized"
   );
   assert!(
     !serde_json::to_string(&json)?.contains(&jwt),
@@ -1637,5 +1657,113 @@ async fn test_introspect_dual_path() -> TestResult {
     Some(true),
     "a JWT carrying the requested resource must stay active"
   );
+  Ok(())
+}
+
+#[tokio::test]
+async fn test_introspect_jwt_reports_iss_and_jti() -> TestResult {
+  let mut h = harness().await?;
+  let client_id = unique("claims-owner");
+  insert_client(
+    &h.pool,
+    &h.config.keys,
+    &client_id,
+    TokenEndpointAuthMethod::ClientSecretPost,
+    Some("secret-claims"),
+  )
+  .await?;
+  let jwt = mint_jwt(
+    &mut h,
+    &client_id,
+    &["https://api.claims.test/"],
+    "claims-subject",
+    SenderProof::none(),
+  )
+  .await?;
+  let claims = decode_jwt_claims(&jwt)?;
+
+  // RFC 9068 §4: an active JWT response carries iss and jti from the verified
+  // claims, and iss equals the configured issuer.
+  let response = run_core_full(&mut h, &jwt, None, &client_id, "secret-claims", &[], true).await?;
+  assert!(response.active, "a live JWT must introspect active");
+  assert_eq!(response.iss.as_deref(), Some(h.config.issuer.as_str()));
+  assert_eq!(response.jti.as_deref(), Some(claims.jti.as_str()));
+  let json = serde_json::to_value(&response)?;
+  assert_eq!(
+    json.get("iss").and_then(Value::as_str),
+    Some(h.config.issuer.as_str())
+  );
+  assert_eq!(
+    json.get("jti").and_then(Value::as_str),
+    Some(claims.jti.as_str())
+  );
+
+  // The opaque path keeps its current shape: no iss/jti members.
+  let opaque = mint_bound(&mut h, &client_id, SenderProof::none()).await?;
+  let opaque_response = run_core_full(
+    &mut h,
+    &opaque.access_token,
+    None,
+    &client_id,
+    "secret-claims",
+    &[],
+    true,
+  )
+  .await?;
+  assert!(opaque_response.active);
+  assert_eq!(opaque_response.iss, None);
+  assert_eq!(opaque_response.jti, None);
+  let opaque_json = serde_json::to_value(&opaque_response)?;
+  assert!(opaque_json.get("iss").is_none());
+  assert!(opaque_json.get("jti").is_none());
+
+  // An inactive response is exactly {"active": false}.
+  let inactive = run_core_full(
+    &mut h,
+    "not-a-real-token",
+    None,
+    &client_id,
+    "secret-claims",
+    &[],
+    true,
+  )
+  .await?;
+  assert_eq!(inactive, IntrospectionResponse::inactive());
+  assert_eq!(
+    serde_json::to_value(&inactive)?,
+    json!({"active": false}),
+    "an inactive response must carry no other member"
+  );
+  Ok(())
+}
+
+#[test]
+fn test_introspect_debug_redacts_jti() -> TestResult {
+  let response = IntrospectionResponse {
+    active: true,
+    scope: Some("orders:read".to_owned()),
+    client_id: Some("client-debug".to_owned()),
+    iss: Some("https://auth.example.test".to_owned()),
+    jti: Some("raw-jti-allowlist-key".to_owned()),
+    token_type: Some("Bearer".to_owned()),
+    exp: Some(1_700_000_300),
+    iat: Some(1_700_000_000),
+    sub: Some("user@example.test".to_owned()),
+    cnf: None,
+    act: None,
+    aud: None,
+  };
+  let rendered = format!("{response:?}");
+  assert!(
+    !rendered.contains("raw-jti-allowlist-key"),
+    "Debug must never print the raw jti"
+  );
+  assert!(
+    !rendered.contains("user@example.test"),
+    "Debug must never print the PII subject"
+  );
+  assert!(rendered.contains("[REDACTED]"));
+  assert!(rendered.contains("https://auth.example.test"));
+  assert!(rendered.contains("client-debug"));
   Ok(())
 }

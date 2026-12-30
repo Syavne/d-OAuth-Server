@@ -10,7 +10,8 @@
 # artifact), and keyless-signs the index with cosign.
 # Release tags (`v*`): the merged multi-arch image is published under semver
 # tags (X.Y.Z, X.Y, X, `latest`; a pre-release tag gets only X.Y.Z) and a GitHub
-# Release is created.
+# Release is created with notes rendered from the matching docs/CHANGELOG.md
+# section plus the signed image digest (scripts/release_notes.py).
 # No `sha-<commit>` tag is published: a master push only moves `latest`, and
 # `cleanup` prunes superseded (now-untagged) manifests older than 1 day, so a
 # cleanup from an overlapping run cannot delete another run's freshly pushed
@@ -228,10 +229,15 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Generate release notes from CHANGELOG
+        env:
+          DIGEST: ${{ needs.merge.outputs.digest }}
+          IMAGE_REPOSITORY: ${{ env.REGISTRY_IMAGE }}
+        run: |
+          python3 scripts/release_notes.py "${GITHUB_REF_NAME}" "${DIGEST}" > release-notes.md
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          DIGEST: ${{ needs.merge.outputs.digest }}
         run: |
           flags=()
           if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
@@ -239,10 +245,9 @@ jobs:
           fi
           gh release create "${GITHUB_REF_NAME}" \
             --verify-tag \
-            --generate-notes \
+            --notes-file release-notes.md \
             --title "${GITHUB_REF_NAME}" \
-            "${flags[@]}" \
-            --notes "Container image \`${REGISTRY_IMAGE}@${DIGEST}\` (linux/amd64 + linux/arm64), signed with cosign; the SBOM and provenance attestations are attached to the image."
+            "${flags[@]}"
 
   cleanup:
     name: cleanup

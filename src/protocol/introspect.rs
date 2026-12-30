@@ -19,6 +19,7 @@
 #[cfg(test)]
 mod tests;
 
+use std::fmt;
 use std::time::Duration;
 
 use axum::{Extension, extract::RawForm, extract::State, http::HeaderMap};
@@ -108,8 +109,10 @@ impl IntrospectForm {
 ///
 /// Inactive responses serialize to exactly `{"active": false}`: every other
 /// member is skipped, so no token metadata leaks for a miss or a foreign
-/// token.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// token. Active JWT responses also carry `iss` and `jti` from verified
+/// JWT claims (RFC 9068 §4); RFC 7662 §2.2 defines these introspection
+/// members as OPTIONAL. Opaque responses omit both.
+#[derive(Clone, PartialEq, Serialize)]
 pub struct IntrospectionResponse {
   /// Whether the presented token is currently active.
   pub active: bool,
@@ -119,6 +122,12 @@ pub struct IntrospectionResponse {
   /// Client the token was issued to, when active.
   #[serde(skip_serializing_if = "Option::is_none")]
   pub client_id: Option<String>,
+  /// Token issuer (verified `iss` claim), on active JWT responses.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub iss: Option<String>,
+  /// Token identifier (verified `jti` claim), on active JWT responses.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub jti: Option<String>,
   /// Token type (`Bearer` for access tokens).
   #[serde(skip_serializing_if = "Option::is_none")]
   pub token_type: Option<String>,
@@ -147,6 +156,27 @@ pub struct IntrospectionResponse {
   pub aud: Option<Vec<String>>,
 }
 
+impl fmt::Debug for IntrospectionResponse {
+  /// Locked [`fmt::Debug`]: the raw `jti` (allowlist key material) and the
+  /// PII `sub` are redacted; only public response fields print.
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("IntrospectionResponse")
+      .field("active", &self.active)
+      .field("scope", &self.scope)
+      .field("client_id", &self.client_id)
+      .field("iss", &self.iss)
+      .field("jti", &"[REDACTED]")
+      .field("token_type", &self.token_type)
+      .field("exp", &self.exp)
+      .field("iat", &self.iat)
+      .field("sub", &"[REDACTED]")
+      .field("cnf", &self.cnf)
+      .field("act", &self.act)
+      .field("aud", &self.aud)
+      .finish()
+  }
+}
+
 impl IntrospectionResponse {
   /// The RFC 7662 §2.2 inactive response: `active: false`, nothing else.
   #[must_use]
@@ -155,6 +185,8 @@ impl IntrospectionResponse {
       active: false,
       scope: None,
       client_id: None,
+      iss: None,
+      jti: None,
       token_type: None,
       exp: None,
       iat: None,
@@ -436,6 +468,8 @@ async fn introspect_jwt(
     active: true,
     scope: Some(claims.scope),
     client_id: Some(claims.client_id),
+    iss: Some(claims.iss),
+    jti: Some(claims.jti),
     token_type: Some(token_type.to_owned()),
     exp: Some(claims.exp),
     iat: Some(claims.iat),
@@ -575,6 +609,8 @@ async fn active_response(
     active: true,
     scope: Some(located.scope),
     client_id: Some(located.client_id),
+    iss: None,
+    jti: None,
     token_type,
     exp: Some(exp),
     iat: Some(iat),

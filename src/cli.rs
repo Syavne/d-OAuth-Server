@@ -19,8 +19,7 @@
 //! Storage: the database repository modules are owned by sibling tasks, so the
 //! CLI (which owns operator provisioning end-to-end) uses runtime `sqlx`
 //! queries against the migrated schema rather than `query!` macros, keeping the
-//! command surface independent of the `.sqlx` cache. See
-//! `.omo/evidence/task-14-rust-oauth21-server.md`.
+//! command surface independent of the `.sqlx` cache.
 
 use std::path::PathBuf;
 

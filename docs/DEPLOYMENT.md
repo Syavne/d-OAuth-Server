@@ -548,10 +548,15 @@ on:
 - Publishing: every push to master (and the weekly scheduled rebuild) moves the
   mutable `latest` tag; a `v*` tag (jobs `build` + `merge`, then job `release`)
   publishes `<X.Y.Z>`, `<X.Y>`, `<X>`, and `latest`, and creates a GitHub
-  Release with generated notes (a pre-release such as `v1.2.3-rc1` gets only
-  `<X.Y.Z>`). No `sha-<commit>` tags are published. These tags are convenience
-  references; the deploy path applies the mutable `latest` tag (see
-  [Deploy path](#deploy-path-use-the-ghcrio-image)).
+  Release whose body is rendered by `scripts/release_notes.py` from the exact
+  matching [CHANGELOG.md](CHANGELOG.md) `## [<version>]` section, excluding
+  Markdown reference definitions, plus the signed image digest line. A missing,
+  duplicated, or bullet-less section fails the job before `gh release create`.
+  The release step maps `REGISTRY_IMAGE` to the generator's `IMAGE_REPOSITORY`.
+  A pre-release such as `v1.2.3-rc1` gets only `<X.Y.Z>` and carries
+  `--prerelease`. No `sha-<commit>` tags are published. These tags are
+  convenience references; the deploy path applies the mutable `latest` tag
+  (see [Deploy path](#deploy-path-use-the-ghcrio-image)).
 - Registry cleanup (job `cleanup`, after every push plus weekly + manual): GHCR has no retention and
   keeps superseded manifests as untagged versions, so the job deletes untagged
   manifests older than one day and the legacy `sha-*` tags, keeping `latest`
@@ -742,3 +747,7 @@ d-oauth-server healthcheck --url http://127.0.0.1:8081/health/ready
   host ports so `--scale app=3` never collides).
 - `scripts/check_manifests.py` for the manifest policy lint, including the
   L7-ingress-with-client-cert-auth rejection.
+- `scripts/release_notes.py` for rendering a tag's GitHub Release body from
+  the exact `docs/CHANGELOG.md` section, excluding reference definitions, plus
+  the signed image digest (`scripts/test_release_notes.py` covers the
+  fail-closed cases).

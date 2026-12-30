@@ -3,8 +3,6 @@
 //! Pure protocol layer on audited primitives: metadata, authorize, token
 //! grants, client auth, DCR, introspection, revocation, PAR, mTLS, SSRF
 //! guard. No persistence details leak in here beyond the store traits.
-//!
-//! TODO(task 19): wire re-exports as each endpoint lands.
 
 pub mod authorize;
 pub mod cimd;

@@ -5,9 +5,7 @@
 //! signs nothing except JWT access tokens: when the
 //! `jwt_access_tokens_enabled` kill-switch is on, [`jwt_access`] mints and
 //! verifies `at+jwt` tokens under the configured `JwtSigningKey` ring, and
-//! task 28 advertises the ring's public halves as `jwks_uri`.
-//!
-//! TODO(task 20): wire re-exports for `dpop`/`jar`/`jwk`.
+//! the JWKS route advertises the ring's public halves as `jwks_uri`.
 
 pub mod dpop;
 pub mod jar;
