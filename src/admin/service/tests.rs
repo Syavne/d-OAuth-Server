@@ -379,6 +379,35 @@ async fn service_disable_redis_down_leaves_row_unchanged() -> Result<(), TestErr
 }
 
 #[tokio::test]
+async fn service_disable_tombstoned_keeps_tombstone() -> Result<(), TestError> {
+  let harness = harness().await?;
+  let email = unique_email("service-disable-tombstoned");
+  let user_id = create_plain(&harness, &email).await?;
+  let mut conn = harness.conn.clone();
+  let deps = deps(&harness);
+  service::tombstone_user(&deps, &mut conn, &harness.store, user_id).await?;
+  let (disabled, tombstone, version) = flags(&harness.pool, user_id).await?;
+  assert!(disabled && tombstone, "tombstone flips both flags");
+
+  service::disable_user(&deps, &mut conn, &harness.store, user_id).await?;
+  let (disabled, tombstone, after_version) = flags(&harness.pool, user_id).await?;
+  assert!(
+    disabled && tombstone,
+    "disabling a tombstoned user must not clear the tombstone"
+  );
+  assert_eq!(
+    after_version, version,
+    "disabling a tombstoned user is a no-op"
+  );
+  let error = match enable_user(&deps, user_id).await {
+    Err(error) => error,
+    Ok(()) => return Err("a tombstoned user must never be re-enabled".into()),
+  };
+  assert!(matches!(error, ServiceError::Tombstoned));
+  Ok(())
+}
+
+#[tokio::test]
 async fn service_tombstone_purges_before_flag() -> Result<(), TestError> {
   let harness = harness().await?;
   let email = unique_email("service-tombstone");

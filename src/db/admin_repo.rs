@@ -22,6 +22,8 @@ pub struct LockedUserRow {
   pub email_enc: Vec<u8>,
   /// Whether the account is disabled.
   pub disabled: bool,
+  /// Whether the account is tombstoned.
+  pub tombstone: bool,
   /// Whether the account carries the `is_admin` flag.
   pub is_admin: bool,
 }
@@ -51,7 +53,7 @@ pub async fn lock_user_row(
 ) -> Result<Option<LockedUserRow>, AppError> {
   let row = sqlx::query_as!(
     LockedUserRow,
-    r#"SELECT email_enc, disabled, is_admin
+    r#"SELECT email_enc, disabled, tombstone, is_admin
          FROM users
         WHERE id = $1
         FOR UPDATE"#,
@@ -282,7 +284,8 @@ pub async fn enable_user_row(pool: &PgPool, user_id: Uuid) -> Result<bool, AppEr
   Ok(result.rows_affected() == 1)
 }
 
-/// Disable a user row and optionally set `tombstone = true`.
+/// Disable a user row and optionally set `tombstone = true`. An existing
+/// tombstone is never cleared, so the assignment is monotonic.
 ///
 /// # Errors
 /// Returns an error on any database failure.
@@ -292,7 +295,7 @@ pub async fn disable_user_row(
   tombstone: bool,
 ) -> Result<bool, AppError> {
   let result = sqlx::query!(
-    r#"UPDATE users SET disabled = true, tombstone = $2 WHERE id = $1"#,
+    r#"UPDATE users SET disabled = true, tombstone = tombstone OR $2 WHERE id = $1"#,
     user_id,
     tombstone,
   )

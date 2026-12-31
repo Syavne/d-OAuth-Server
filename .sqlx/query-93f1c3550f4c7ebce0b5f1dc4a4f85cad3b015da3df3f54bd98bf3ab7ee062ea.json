@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT email_enc, disabled, is_admin\n         FROM users\n        WHERE id = $1\n        FOR UPDATE",
+  "query": "SELECT email_enc, disabled, tombstone, is_admin\n         FROM users\n        WHERE id = $1\n        FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -27,6 +27,17 @@
       },
       {
         "ordinal": 2,
+        "name": "tombstone",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "tombstone"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
         "name": "is_admin",
         "type_info": "Bool",
         "origin": {
@@ -45,8 +56,9 @@
     "nullable": [
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "d9da0684bed10f46f7bd25e87380d4c2f989d945c74026b593d582984e18de9e"
+  "hash": "93f1c3550f4c7ebce0b5f1dc4a4f85cad3b015da3df3f54bd98bf3ab7ee062ea"
 }

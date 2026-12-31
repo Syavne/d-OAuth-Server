@@ -1660,6 +1660,42 @@ async fn user_disable_purges_ephemeral_state() -> Result<(), TestError> {
   Ok(())
 }
 
+/// `user disable` on an already-tombstoned user is a no-op that keeps the
+/// tombstone, so the account still cannot be re-enabled.
+#[tokio::test]
+async fn user_disable_tombstoned_keeps_tombstone() -> Result<(), TestError> {
+  let (_harness, context) = test_support::context().await?;
+  let email = test_support::unique_email("disable-tombstoned");
+  user::create(&context, &email, false, PASSWORD).await?;
+  let record = user_repo::find_by_email(context.pool(), &context.config().keys, &email)
+    .await?
+    .ok_or(TestError::Missing("created user"))?;
+  sqlx::query("UPDATE users SET disabled = true, tombstone = true WHERE id = $1")
+    .bind(record.id)
+    .execute(context.pool())
+    .await?;
+
+  user::disable(&context, &email).await?;
+  let after = user_repo::find_by_email(context.pool(), &context.config().keys, &email)
+    .await?
+    .ok_or(TestError::Missing("tombstoned user"))?;
+  assert!(
+    after.disabled && after.tombstone,
+    "user disable must keep the tombstone"
+  );
+
+  let deps = user::service_deps(&context);
+  let error = match crate::admin::service::enable_user(&deps, record.id).await {
+    Err(error) => error,
+    Ok(()) => return Err(TestError::Missing("tombstoned user must stay dead")),
+  };
+  assert!(
+    matches!(error, crate::admin::service::ServiceError::Tombstoned),
+    "enable_user must still refuse the tombstoned user"
+  );
+  Ok(())
+}
+
 /// `user disable` refuses the last enabled administrator (Conflict) and
 /// leaves the row enabled.
 #[tokio::test]

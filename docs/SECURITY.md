@@ -710,8 +710,14 @@ configure one as fail-open is a load-time error.
   mutation run in one transaction holding
   `pg_advisory_xact_lock(hashtext('d_oauth_admin_bootstrap'))`, the same key
   break-glass `admin bootstrap --force` holds at session level, so bootstrap
-  and removals serialize and two concurrent disables cannot both pass. A
-  tombstoned user is never re-enabled.
+  and removals serialize and two concurrent disables cannot both pass. Disable
+  and tombstone hold that advisory lock and the target user row lock across
+  `purge_subject`'s Redis `SCAN`/revoke chain, because the flag may flip only
+  after a successful purge; under a Redis outage each command's
+  `redis.response_timeout_secs` plus `redis.retry_budget` reconnect backoff
+  extends the hold, stalling other admin mutations and bootstrap (still
+  fail-closed). A tombstoned user is never re-enabled, and disabling an
+  already-tombstoned user is a no-op that preserves the tombstone.
 - A password change (`change_password`) or TOTP re-enrollment
   (`confirm_totp`) ends the subject's other login sessions (records plus
   `:meta` sidecars) via the same session sweep, scoped to the subject minus

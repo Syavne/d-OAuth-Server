@@ -464,7 +464,8 @@ pub async fn upsert_scope(
 
 /// Disable a user under the admin guard: refuse the last protected
 /// administrator before any Redis purge, purge the subject's ephemeral state
-/// fail-closed, then flip `disabled = true`.
+/// fail-closed, then flip `disabled = true`. Disabling an already-tombstoned
+/// user is a no-op that leaves the tombstone intact.
 ///
 /// # Errors
 /// Returns [`ServiceError::LastAdmin`] when the protected set would become
@@ -481,7 +482,8 @@ pub async fn disable_user(
 
 /// Tombstone a user under the admin guard: same last-admin refusal and
 /// purge-before-flag ordering as [`disable_user`], plus `tombstone = true`
-/// so [`enable_user`] can never resurrect the account.
+/// so [`enable_user`] can never resurrect the account. Tombstoning an
+/// already-tombstoned user is a no-op.
 ///
 /// # Errors
 /// Returns [`ServiceError::LastAdmin`] when the protected set would become
@@ -588,6 +590,12 @@ async fn remove_user_guarded(
     tx.rollback().await?;
     return Err(ServiceError::NotFound);
   };
+  if target.tombstone {
+    // A tombstoned user is already disabled and purged; never rewrite the
+    // row (which would clear the tombstone and allow a later enable).
+    tx.rollback().await?;
+    return Ok(());
+  }
   let email = open_text(deps.keys, &target.email_enc)
     .map_err(|error| ServiceError::App(AppError::from(error)))?;
   let protected = admin_repo::user_is_protected(&mut tx, user_id).await?;

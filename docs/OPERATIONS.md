@@ -72,7 +72,14 @@ d-oauth-server user scopes --email <email>
   closed). Disabling alone does not touch PAR records, replay markers, or
   rate-limit counters, which carry no subject. Disabling the last enabled
   administrator is refused (`Conflict`) before any purge; recover by creating
-  another `--admin` user or run `admin bootstrap --force` (audited).
+  another `--admin` user or run `admin bootstrap --force` (audited). Guarded
+  admin mutations serialize on
+  `pg_advisory_xact_lock(hashtext('d_oauth_admin_bootstrap'))`, and `disable`
+  holds that lock (plus the target row lock) across the Redis purge. When
+  Redis is unreachable, the purge's per-command response timeouts and reconnect
+  retries hold the lock for the whole attempt, so concurrent admin mutations
+  and `admin bootstrap --force` wait behind it; the command still fails closed
+  and leaves the user enabled.
 - `unlock` clears the user's login lockout counters (the per-account counter
   and every per-IP composite bucket) without touching the account. The user
   must exist; a Redis outage fails closed and clears nothing. Unknown-label
@@ -281,8 +288,14 @@ command and drops the columns.
 Follow this order exactly:
 
 1. Confirm `d-oauth-server pii verify` exits 0. It checks decryptability,
-   index match, below-v3 TOTP, and unpaired mTLS fields; the contract migration
-   repeats the SQL-checkable subset in its preflight.
+   index match, below-v3 TOTP, and unpaired mTLS fields. The contract
+   migration's preflight repeats the SQL-checkable checks (below-v3 TOTP and
+   unpaired mTLS) and adds the SQL-only presence and plaintext checks `pii
+   verify` no longer performs: legacy plaintext rows remain, required encrypted
+   value missing, and required blind index missing. A database that passes
+   `pii verify` but fails one of those checks is refused by `migrate` with a
+   `PII contract preflight: ...` error, leaving the schema unchanged; fix the
+   database and retry.
 2. Scale the app tier to zero (quiesced cutover). No writer may run while the
    contract locks the three tables.
 3. Run the quiesced cutover:
