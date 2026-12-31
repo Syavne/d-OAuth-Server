@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 While the version stays below `1.0.0`, a minor bump may carry a breaking change.
 
-## [Unreleased]
+## [0.1.1] - 2026-12-31
 
 ### Added
 
@@ -43,42 +43,6 @@ While the version stays below `1.0.0`, a minor bump may carry a breaking change.
 - Pre-contract database fixture (`tests/common/mod.rs`) and the
   `tests/migration_pii_contract.rs` refusal/final-schema suite exercise the
   contract migration against the exact release-N schema.
-
-### Changed
-
-- Dev profile builds with `debug = "line-tables-only"` (`Cargo.toml`): stock dev
-  debuginfo made every artifact of this crate about 390 MB (about 90% `.debug_*`
-  sections), and because Cargo never garbage-collects superseded build units the
-  unpruned `target/` had grown to 161 GB. Panic backtraces, nextest, and the
-  `cargo llvm-cov` line attribution behind the coverage floors are unchanged;
-  full debuginfo on request is `RUSTFLAGS='-C debuginfo=2' cargo build`, and
-  [CONTRIBUTING.md](CONTRIBUTING.md) documents the prune that keeps the build
-  directory bounded.
-- Contract release N+1: `migrations/1791590400_pii_contract.sql` locks `users`,
-  `oauth_clients`, and `redirect_uris` in `ACCESS EXCLUSIVE` mode, preflights
-  legacy plaintext rows, missing required ciphertext/blind indexes, unpaired
-  mTLS fields, and below-v3 TOTP blobs, then adds `NOT NULL` to the five
-  required encrypted/indexed columns and drops the legacy plaintext columns,
-  constraints, and indexes. A refusal leaves the schema unchanged. The quiesced
-  cutover is `d-oauth-server pii verify && d-oauth-server migrate`.
-- `pii verify` now reports only the structural checks (`undecryptable`,
-  `totp_below_v3`, `index_mismatch`, `unpaired_mtls`); required presence is
-  enforced by the contracted schema. `pii rotate`, `totp rewrap`, TOTP v1/v2
-  decrypt compatibility, and `citext` remain. The tracked SQLx offline cache
-  is regenerated for the contracted schema.
-
-### Removed
-
-- `pii backfill` (command and module), the `pii verify` plaintext and
-  required-presence counters, and the startup transition guard
-  (`transition_unsafe`, `probe_transition_unsafe`, `src/state/tests_guard.rs`).
-- Legacy plaintext PII columns and their constraints/indexes on `users`,
-  `oauth_clients`, and `redirect_uris` (dropped by the contract migration).
-
-## [0.1.1] - 2026-12-30
-
-### Added
-
 - Active JWT token introspection responses include the verified `iss` and
   `jti` claims from the JWT (RFC 9068 §4); RFC 7662 §2.2 defines these
   optional introspection members. Opaque active responses keep their shape and
@@ -91,30 +55,47 @@ While the version stays below `1.0.0`, a minor bump may carry a breaking change.
 
 ### Changed
 
+- Dev profile builds with `debug = "line-tables-only"` (`Cargo.toml`): stock dev
+  debuginfo made every artifact of this crate about 390 MB (about 90% `.debug_*`
+  sections), and because Cargo never garbage-collects superseded build units the
+  unpruned `target/` had grown to 161 GB. Panic backtraces, nextest, and the
+  `cargo llvm-cov` line attribution behind the coverage floors are unchanged;
+  full debuginfo on request is `RUSTFLAGS='-C debuginfo=2' cargo build`, and
+  [CONTRIBUTING.md](CONTRIBUTING.md) documents the prune that keeps the build
+  directory bounded.
 - Encrypt-only PII runtime: the runtime repositories, DCR/CIMD paths, CLI,
-  startup guard, and TOTP writers now read and write only `_enc`/`_index`
-  columns. The raw `pii_dual_write` key is rejected at config load with
-  `ConfigError::PiiDualWriteUnsupported` when true. `pii backfill` and the
-  `pii verify` plaintext check remain for lagging installations; `pii verify`
-  adds structural checks for required encrypted fields, required blind indexes,
-  and unpaired mTLS fields; `totp rewrap` upgrades v1/v2 blobs to v3. The
-  expansion schema is unchanged and the plaintext columns drop in the contract
-  release.
-- Upgrade note for an existing pre-backfill database: the encrypt-only runtime
-  no longer matches legacy plaintext-only rows, and startup readiness stays
-  `503` while any plaintext PII column remains. Run `pii backfill` and
-  `pii verify` with the app tier quiesced before starting the server, and do not
-  run other mutating CLI commands (`user create`, `admin bootstrap`,
-  `config sync`, `redirect create`) before the backfill: a sealed row created
-  beside a legacy plaintext row carries a distinct blind index, so the later
-  backfill of the legacy row can fail on the partial unique index
-  (`ux_users_email_index`, `ux_redirect_uris_uri_index_kind`, or
-  `ux_oauth_clients_tls_*_index`) until the duplicate is removed manually.
-  Fresh installations and databases that can be erased and rebuilt are
-  unaffected.
+  and TOTP writers read and write only `_enc`/`_index` columns. The raw
+  `pii_dual_write` key is rejected at config load with
+  `ConfigError::PiiDualWriteUnsupported` when true. `pii verify` reports only
+  the structural checks (`undecryptable`, `totp_below_v3`, `index_mismatch`,
+  `unpaired_mtls`); required presence is enforced by the contracted schema.
+  `pii rotate`, `totp rewrap` (which upgrades v1/v2 blobs to v3), TOTP v1/v2
+  decrypt compatibility, and `citext` remain. The tracked SQLx offline cache
+  is regenerated for the contracted schema.
+- Contract migration `migrations/1791590400_pii_contract.sql` locks `users`,
+  `oauth_clients`, and `redirect_uris` in `ACCESS EXCLUSIVE` mode, preflights
+  legacy plaintext rows, missing required ciphertext/blind indexes, unpaired
+  mTLS fields, and below-v3 TOTP blobs, then adds `NOT NULL` to the five
+  required encrypted/indexed columns and drops the legacy plaintext columns,
+  constraints, and indexes. A refusal leaves the schema unchanged. The quiesced
+  cutover is `d-oauth-server pii verify && d-oauth-server migrate`.
+- Upgrade note for an existing database with legacy plaintext PII: the
+  contract migration requires every row already sealed and verified before
+  this release. Complete the expansion backfill and `pii verify` cutover with
+  the prior release (which still ships `pii backfill`) while the app tier is
+  quiesced, then run `d-oauth-server pii verify && d-oauth-server migrate` with
+  this release. The contract preflight refuses and leaves the schema unchanged
+  if any legacy plaintext row, missing required encrypted value or blind index,
+  unpaired mTLS field, or below-v3 TOTP blob remains. Fresh installations and
+  databases that can be erased and rebuilt are unaffected.
 
 ### Removed
 
+- `pii backfill` (command and module), the `pii verify` plaintext and
+  required-presence counters, and the startup transition guard
+  (`transition_unsafe`, `probe_transition_unsafe`, `src/state/tests_guard.rs`).
+- Legacy plaintext PII columns and their constraints/indexes on `users`,
+  `oauth_clients`, and `redirect_uris` (dropped by the contract migration).
 - Stale early-build `TODO(task N)` markers, the archived plan path, and the
   unused `app()` skeleton with its `crate_builds` smoke test.
 
@@ -567,6 +548,5 @@ backwards-compatible OAuth 2.0 server. The deltas are deliberate: see
   callers stay fail-closed (a `Replay` hit discards its orphan pre-mint and
   rejects with `invalid_grant`).
 
-[Unreleased]: https://github.com/Syavne/d-OAuth-Server/compare/v0.1.1...HEAD
 [0.1.1]: https://github.com/Syavne/d-OAuth-Server/releases/tag/v0.1.1
 [0.1.0]: https://github.com/Syavne/d-OAuth-Server/releases/tag/v0.1.0
