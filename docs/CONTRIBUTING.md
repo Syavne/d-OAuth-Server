@@ -49,6 +49,32 @@ cargo sqlx prepare --check --workspace   # CI gate
 cargo sqlx prepare --workspace           # regenerate the cache
 ```
 
+### Keeping `target/` from growing without bound
+
+The dev profile builds with `debug = "line-tables-only"` (`Cargo.toml`). Stock
+dev debuginfo made every artifact of this crate about 390 MB, roughly 90% of it
+`.debug_*` sections, and Cargo never garbage-collects superseded build units:
+every dependency bump and every clippy, nextest, `llvm-cov`, or `cargo mutants`
+flavour leaves another full set behind, which is how `target/` reached 161 GB.
+For a debugging session that needs local variables, ask for full debuginfo per
+invocation instead of editing the profile:
+`RUSTFLAGS='-C debuginfo=2' cargo build`.
+
+Nothing prunes the build directory, so expect tens of gigabytes between cleans.
+The surgical prune keeps the live fingerprints and rebuilds only what is
+missing (about half a minute here); `cargo clean` also works and costs a full
+rebuild of the dependency graph. Everything under these directories is derived,
+and the committed `.sqlx/` cache means a clean build still needs no database.
+Do not delete `fuzz/corpus/`: those are seed inputs, not build output.
+
+```bash
+find target/debug/build -mindepth 1 -maxdepth 2 -type d ! -newermt '-14 days' \
+  -prune -print0 | xargs -0 rm -rf      # unit directories Cargo left behind
+rm -rf target/debug/incremental            # costs only a slower first rebuild
+rm -rf target/llvm-cov-target              # the coverage target dir
+rm -rf fuzz/target                         # the fuzz workspace target dir
+```
+
 ## Quality gates
 
 Run all of these before opening a change. CI runs this set plus additional

@@ -81,6 +81,17 @@ unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
 
+# Line tables, not full debuginfo. The default dev profile made every artifact
+# of this crate ~390 MB, about 90% of it `.debug_*` sections, and Cargo never
+# garbage-collects superseded build units: `target/debug/build/d-oauth/` had
+# accumulated 925 stale unit directories and 136 GB. Panic backtraces, nextest,
+# and the `cargo llvm-cov` line attribution behind the coverage floors all work
+# from line tables. What is lost is local-variable inspection in a debugger;
+# for a debugging session, request full debuginfo per invocation with
+# `RUSTFLAGS='-C debuginfo=2' cargo build` rather than editing this profile.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 opt-level = 3
 lto = "thin"

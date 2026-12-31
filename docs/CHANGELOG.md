@@ -34,6 +34,14 @@ While the version stays below `1.0.0`, a minor bump may carry a breaking change.
 
 ### Changed
 
+- Dev profile builds with `debug = "line-tables-only"` (`Cargo.toml`): stock dev
+  debuginfo made every artifact of this crate about 390 MB (about 90% `.debug_*`
+  sections), and because Cargo never garbage-collects superseded build units the
+  unpruned `target/` had grown to 161 GB. Panic backtraces, nextest, and the
+  `cargo llvm-cov` line attribution behind the coverage floors are unchanged;
+  full debuginfo on request is `RUSTFLAGS='-C debuginfo=2' cargo build`, and
+  [CONTRIBUTING.md](CONTRIBUTING.md) documents the prune that keeps the build
+  directory bounded.
 - Contract release N+1: `migrations/1791590400_pii_contract.sql` locks `users`,
   `oauth_clients`, and `redirect_uris` in `ACCESS EXCLUSIVE` mode, preflights
   legacy plaintext rows, missing required ciphertext/blind indexes, unpaired
