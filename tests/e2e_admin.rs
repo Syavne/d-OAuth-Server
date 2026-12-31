@@ -81,9 +81,13 @@ async fn disable_like_cli(world: &World, email: &str) -> Result<PurgedSubject, T
     &record.id.to_string(),
   )
   .await?;
+  let updated = sqlx::query("UPDATE users SET disabled = true WHERE id = $1")
+    .bind(record.id)
+    .execute(&world.pool)
+    .await?;
   ensure(
-    user_repo::disable_user(&world.pool, record.id).await?,
-    "disable_user must update the user row",
+    updated.rows_affected() == 1,
+    "disable must update the user row",
   )?;
   Ok(summary)
 }

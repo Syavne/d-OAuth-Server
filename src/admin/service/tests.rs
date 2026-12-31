@@ -368,7 +368,7 @@ async fn service_disable_redis_down_leaves_row_unchanged() -> Result<(), TestErr
   match outcome {
     Err(ServiceError::App(_) | ServiceError::Store(_)) => {}
     Err(other) => return Err(format!("expected a store failure, got {other:?}").into()),
-    Ok(()) => return Err("disable must fail closed when Redis is down".into()),
+    Ok(_) => return Err("disable must fail closed when Redis is down".into()),
   }
   let (disabled, tombstone, version) = flags(&harness.pool, user_id).await?;
   assert!(!disabled, "a failed purge leaves disabled false");
@@ -390,7 +390,11 @@ async fn service_disable_tombstoned_keeps_tombstone() -> Result<(), TestError> {
   let (disabled, tombstone, version) = flags(&harness.pool, user_id).await?;
   assert!(disabled && tombstone, "tombstone flips both flags");
 
-  service::disable_user(&deps, &mut conn, &harness.store, user_id).await?;
+  assert_eq!(
+    service::disable_user(&deps, &mut conn, &harness.store, user_id).await?,
+    service::DisableOutcome::AlreadyTombstoned,
+    "disabling a tombstoned user must report the no-op"
+  );
   let (disabled, tombstone, after_version) = flags(&harness.pool, user_id).await?;
   assert!(
     disabled && tombstone,
@@ -490,7 +494,7 @@ async fn service_last_admin_disable_refused_before_purge() -> Result<(), TestErr
   let deps = deps(&harness);
   let error = match service::disable_user(&deps, &mut conn, &harness.store, admin).await {
     Err(error) => error,
-    Ok(()) => return Err("disabling the last admin must be refused".into()),
+    Ok(_) => return Err("disabling the last admin must be refused".into()),
   };
   assert!(matches!(error, ServiceError::LastAdmin));
   assert_eq!(format!("{error}"), "last enabled administrator");
@@ -805,7 +809,7 @@ async fn service_admin_error_branches_fail_closed() -> Result<(), TestError> {
   let mut conn = harness.conn.clone();
   let error = match service::disable_user(&deps, &mut conn, &harness.store, missing_user).await {
     Err(error) => error,
-    Ok(()) => return Err("disable_user must reject an unknown user".into()),
+    Ok(_) => return Err("disable_user must reject an unknown user".into()),
   };
   assert!(matches!(error, ServiceError::NotFound));
 
@@ -874,7 +878,7 @@ async fn service_admin_corrupt_email_fails_closed() -> Result<(), TestError> {
   let mut conn = harness.conn.clone();
   let error = match service::disable_user(&deps, &mut conn, &harness.store, user_id).await {
     Err(error) => error,
-    Ok(()) => return Err("a corrupt email ciphertext must fail closed".into()),
+    Ok(_) => return Err("a corrupt email ciphertext must fail closed".into()),
   };
   assert!(matches!(
     error,

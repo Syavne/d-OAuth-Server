@@ -21,6 +21,7 @@ mod tests;
 
 use std::fmt;
 
+use sqlx::{PgConnection, Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -121,6 +122,27 @@ pub async fn create_user(
   keys: &KeyRing,
   new_user: &NewUser,
 ) -> Result<UserRecord, AppError> {
+  let mut conn = pool.acquire().await?;
+  create_user_on(&mut conn, keys, new_user).await
+}
+
+/// Create a user inside the caller's transaction.
+///
+/// # Errors
+/// Same failure contract as [`create_user`].
+pub(crate) async fn create_user_tx(
+  tx: &mut Transaction<'_, Postgres>,
+  keys: &KeyRing,
+  new_user: &NewUser,
+) -> Result<UserRecord, AppError> {
+  create_user_on(&mut *tx, keys, new_user).await
+}
+
+async fn create_user_on(
+  conn: &mut PgConnection,
+  keys: &KeyRing,
+  new_user: &NewUser,
+) -> Result<UserRecord, AppError> {
   let canonical = normalize_email(&new_user.email);
   let candidates = blind_index_candidates(keys, &canonical);
   let exists = sqlx::query_scalar!(
@@ -130,7 +152,7 @@ pub async fn create_user(
        ) AS "exists!""#,
     &candidates,
   )
-  .fetch_one(pool)
+  .fetch_one(&mut *conn)
   .await?;
   if exists {
     return Err(AppError::DuplicateEmail);
@@ -153,7 +175,7 @@ pub async fn create_user(
     new_user.is_admin,
     new_user.must_change_password,
   )
-  .fetch_one(pool)
+  .fetch_one(&mut *conn)
   .await
   .map_err(map_pii_decode)?;
   Ok(UserRecord {
@@ -412,11 +434,14 @@ pub use totp::{
   totp_secret_blob,
 };
 
-/// Disable a user account. Returns whether a row was updated.
+/// Test-only raw disable primitive (no purge or last-admin guard).
+///
+/// Production callers use [`crate::admin::service::disable_user`].
 ///
 /// # Errors
 /// Returns an error on any database failure.
-pub async fn disable_user(pool: &sqlx::PgPool, user_id: Uuid) -> Result<bool, AppError> {
+#[cfg(test)]
+pub(crate) async fn disable_user(pool: &sqlx::PgPool, user_id: Uuid) -> Result<bool, AppError> {
   let result = sqlx::query!(r#"UPDATE users SET disabled = true WHERE id = $1"#, user_id,)
     .execute(pool)
     .await?;

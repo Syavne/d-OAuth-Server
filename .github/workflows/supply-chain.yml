@@ -61,6 +61,8 @@ jobs:
         run: kustomize build deploy/k8s
       - name: Manifest policy lint (probes, PDB, no-baked-secrets, L7-vs-L4 mTLS)
         run: python3 scripts/check_manifests.py
+      - name: Release-notes fixture tests
+        run: python3 scripts/test_release_notes.py
 
   build:
     name: build (${{ matrix.arch }})

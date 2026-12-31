@@ -99,9 +99,18 @@ pub async fn disable(context: &Context, email: &str) -> Result<(), CliError> {
   let store = crate::store::Store::from_config(&context.config().redis);
   let mut conn = state.redis.clone();
   let deps = service_deps(context);
-  service::disable_user(&deps, &mut conn, &store, record.id).await?;
-  audit("user.disable", &record.email);
-  println!("disabled user {}", record.email);
+  match service::disable_user(&deps, &mut conn, &store, record.id).await? {
+    service::DisableOutcome::Disabled => {
+      audit("user.disable", &record.email);
+      println!("disabled user {}", record.email);
+    }
+    service::DisableOutcome::AlreadyTombstoned => {
+      println!(
+        "user {} is already tombstoned; nothing changed",
+        record.email
+      );
+    }
+  }
   Ok(())
 }
 

@@ -27,6 +27,7 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 pub use types::{Client, ClientMetadata, ClientRepoError, NewClient, TokenEndpointAuthMethod};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use super::map_pii_decode;
 use crate::crypto::field::{
@@ -598,9 +599,10 @@ pub async fn verify_secret(
   let Some(phc) = stored else {
     return Ok(None);
   };
-  let secret = secret.to_owned();
+  let secret = Zeroizing::new(secret.to_owned());
   // Argon2id is intentionally CPU-heavy; keep it off the async worker.
-  let verified = tokio::task::spawn_blocking(move || verify_argon2(&secret, &phc)).await??;
+  let verified =
+    tokio::task::spawn_blocking(move || verify_argon2(secret.as_str(), &phc)).await??;
   Ok(Some(verified))
 }
 

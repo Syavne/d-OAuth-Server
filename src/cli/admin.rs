@@ -25,7 +25,7 @@
 
 use std::{fmt, path::Path};
 
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -147,44 +147,47 @@ pub async fn bootstrap(
   // Argon2id hash reaches the database.
   let password_hash = secret::hash_password(config, plaintext.as_str())?;
 
-  // Serialize within the process so a single process never parks multiple
-  // pooled connections on the database lock while the winner still needs a
-  // second connection for the repository insert.
+  // Serialize within the process so a single process does not queue multiple
+  // connections waiting on the transaction-scoped advisory lock.
   let _serialized = BOOTSTRAP_MUTEX.lock().await;
-  let mut conn = pool.acquire().await?;
-  sqlx::query("SELECT pg_advisory_lock(hashtext('d_oauth_admin_bootstrap'))")
-    .execute(&mut *conn)
-    .await?;
+  let mut tx = pool.begin().await?;
+  admin_repo::lock_admin_guard(&mut tx).await?;
   let outcome = bootstrap_locked(
     config,
-    pool,
+    &mut tx,
     &email,
     &password_hash,
     force,
     was_generated.then_some(plaintext),
   )
   .await;
-  sqlx::query("SELECT pg_advisory_unlock(hashtext('d_oauth_admin_bootstrap'))")
-    .execute(&mut *conn)
-    .await?;
-  outcome
+  match outcome {
+    Ok(outcome) => {
+      tx.commit().await?;
+      Ok(outcome)
+    }
+    Err(error) => {
+      tx.rollback().await?;
+      Err(error)
+    }
+  }
 }
 
-/// Process-wide serialization for [`bootstrap`]; the session advisory lock
-/// still serializes across processes.
+/// Process-wide serialization for [`bootstrap`]; the transaction-scoped
+/// advisory lock still serializes across processes.
 static BOOTSTRAP_MUTEX: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Run the protected-admin-count gate and the user-repository insert while
-/// the advisory lock is held by `conn`.
+/// Run the protected-admin-count gate and the user-repository insert inside
+/// the transaction holding the admin guard lock.
 async fn bootstrap_locked(
   config: &Config,
-  pool: &PgPool,
+  tx: &mut Transaction<'_, Postgres>,
   email: &str,
   password_hash: &str,
   force: bool,
   generated_password: Option<Zeroizing<String>>,
 ) -> Result<BootstrapOutcome, CliError> {
-  let existing = admin_repo::protected_admin_count(pool).await?;
+  let existing = admin_repo::protected_admin_count_tx(tx).await?;
 
   if existing > 0 && !force {
     audit("admin.bootstrap.refused", email);
@@ -201,8 +204,8 @@ async fn bootstrap_locked(
     audit("admin.bootstrap.force", email);
   }
 
-  let record = user_repo::create_user(
-    pool,
+  let record = user_repo::create_user_tx(
+    tx,
     &config.keys,
     &user_repo::NewUser {
       email: email.to_owned(),
@@ -214,7 +217,7 @@ async fn bootstrap_locked(
   .await
   .map_err(map_user_repo_error)?;
 
-  let total = admin_repo::protected_admin_count(pool).await?;
+  let total = admin_repo::protected_admin_count_tx(tx).await?;
   audit("admin.bootstrap.created", email);
   audit("admin.count.changed", &total.to_string());
 

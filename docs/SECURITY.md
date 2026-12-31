@@ -709,7 +709,7 @@ configure one as fail-open is a load-time error.
   Redis purge so the account and its tokens stay intact. The check and the
   mutation run in one transaction holding
   `pg_advisory_xact_lock(hashtext('d_oauth_admin_bootstrap'))`, the same key
-  break-glass `admin bootstrap --force` holds at session level, so bootstrap
+  break-glass `admin bootstrap --force` holds in its transaction, so bootstrap
   and removals serialize and two concurrent disables cannot both pass. Disable
   and tombstone hold that advisory lock and the target user row lock across
   `purge_subject`'s Redis `SCAN`/revoke chain, because the flag may flip only

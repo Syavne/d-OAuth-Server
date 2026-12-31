@@ -40,19 +40,7 @@ use crate::{
 /// bootstrap tests stay isolated and every test starts with zero admins.
 /// The config's database URL is a dummy: bootstrap and login cores take the
 /// pool directly and only read hashing/key/TTL settings from the config.
-async fn bootstrap_setup(
-  redis_url: &str,
-) -> Result<
-  (
-    crate::test_guard::Lease<crate::db::test_support::Db>,
-    sqlx::PgPool,
-    Arc<Config>,
-  ),
-  TestError,
-> {
-  let (db, pool) = crate::db::test_support::migrated_pool()
-    .await
-    .map_err(|error| TestError::Harness(error.to_string()))?;
+fn bootstrap_config(redis_url: &str) -> Result<Arc<Config>, TestError> {
   let (state_prefix, rl_prefix) = crate::test_support::unique_prefixes();
   let fixture = serde_json::json!({
     "issuer": "https://auth.example.test",
@@ -71,8 +59,23 @@ async fn bootstrap_setup(
     "argon2": {"memory_kib": 8192, "iterations": 1, "parallelism": 1},
   });
   let source = ::config::Config::try_from(&fixture)?;
-  let config = Arc::new(Config::from_source(source)?);
-  Ok((db, pool, config))
+  Ok(Arc::new(Config::from_source(source)?))
+}
+
+async fn bootstrap_setup(
+  redis_url: &str,
+) -> Result<
+  (
+    crate::test_guard::Lease<crate::db::test_support::Db>,
+    sqlx::PgPool,
+    Arc<Config>,
+  ),
+  TestError,
+> {
+  let (db, pool) = crate::db::test_support::migrated_pool()
+    .await
+    .map_err(|error| TestError::Harness(error.to_string()))?;
+  Ok((db, pool, bootstrap_config(redis_url)?))
 }
 
 const PASSWORD: &str = "correct-horse-battery-staple";
@@ -927,6 +930,40 @@ async fn admin_bootstrap_creates_first_admin_must_change() -> Result<(), TestErr
 }
 
 #[tokio::test]
+async fn admin_bootstrap_works_with_single_connection_pool() -> Result<(), TestError> {
+  let (db_url, pool) = crate::test_support::fresh_database_pool()
+    .await
+    .map_err(|error| TestError::Harness(error.to_string()))?;
+  crate::state::MIGRATOR.run(&pool).await?;
+  pool.close().await;
+  let single = sqlx::postgres::PgPoolOptions::new()
+    .max_connections(1)
+    .acquire_timeout(std::time::Duration::from_secs(5))
+    .connect(&db_url)
+    .await?;
+  let config = bootstrap_config("redis://127.0.0.1:1")?;
+  let email = test_support::unique_email("bootstrap-single-connection");
+  let outcome = admin::bootstrap(
+    &config,
+    &single,
+    &email,
+    admin::BootstrapPassword::Provided(BOOTSTRAP_PASSWORD.to_owned().into()),
+    false,
+  )
+  .await?;
+  let row: (bool, bool) = sqlx::query_as("SELECT is_admin, disabled FROM users WHERE id = $1")
+    .bind(outcome.id)
+    .fetch_one(&single)
+    .await?;
+  assert!(
+    row.0,
+    "bootstrap must create an admin on a one-connection pool"
+  );
+  assert!(!row.1, "the created admin starts enabled");
+  Ok(())
+}
+
+#[tokio::test]
 async fn admin_bootstrap_concurrent_creates_exactly_one() -> Result<(), TestError> {
   let (_db, pool, config) = bootstrap_setup("redis://127.0.0.1:1").await?;
   let prefix = uuid::Uuid::new_v4().simple().to_string();
@@ -1675,7 +1712,14 @@ async fn user_disable_tombstoned_keeps_tombstone() -> Result<(), TestError> {
     .execute(context.pool())
     .await?;
 
+  let capture = test_support::install_capture()?;
   user::disable(&context, &email).await?;
+  drop(capture.guard);
+  let log = test_support::captured(&capture.buffer);
+  assert!(
+    !log.contains("user.disable"),
+    "a tombstoned disable no-op must not emit a mutation audit: {log}"
+  );
   let after = user_repo::find_by_email(context.pool(), &context.config().keys, &email)
     .await?
     .ok_or(TestError::Missing("tombstoned user"))?;

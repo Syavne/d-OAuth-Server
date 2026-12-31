@@ -79,6 +79,16 @@ fn unique_email(prefix: &str) -> String {
   format!("{prefix}-{}@example.test", uuid::Uuid::new_v4().simple())
 }
 
+/// Test-only raw disable update; production disable runs through the admin
+/// service (purge-before-flag and last-admin guard).
+async fn disable_user(pool: &PgPool, user_id: uuid::Uuid) -> Result<bool, sqlx::Error> {
+  let result = sqlx::query("UPDATE users SET disabled = true WHERE id = $1")
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+  Ok(result.rows_affected() == 1)
+}
+
 /// A pool on a freshly created, fully migrated database on the shared
 /// test Postgres (see `tests/common/mod.rs`).
 async fn postgres_pool() -> Result<PgPool, TestError> {
@@ -166,7 +176,7 @@ async fn user_repo_verify_password() -> TestResult {
     PasswordVerdict::Unknown
   );
 
-  assert!(user_repo::disable_user(&pool, user.id).await?);
+  assert!(disable_user(&pool, user.id).await?);
   assert_eq!(
     user_repo::verify_password(&pool, &keys, "carol@example.com", "s3cret").await?,
     PasswordVerdict::Disabled
@@ -224,7 +234,7 @@ async fn user_repo_admin_and_password_rotation() -> TestResult {
   assert!(user_repo::has_any_admin(&pool).await?);
 
   // A disabled admin does not count toward the bootstrap gate.
-  assert!(user_repo::disable_user(&pool, user.id).await?);
+  assert!(disable_user(&pool, user.id).await?);
   assert!(!user_repo::has_any_admin(&pool).await?);
 
   // set_password clears must_change_password and stamps password_changed_at.

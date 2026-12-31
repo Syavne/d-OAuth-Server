@@ -504,6 +504,24 @@ async fn migration_pii_contract_refuses_unpaired_mtls_index() -> Result<(), Test
     apply_contract(&pool).await,
     "unpaired mTLS ciphertext/index",
   )?;
+
+  // Certificate thumbprint index without its ciphertext.
+  let pool = pre_contract_db().await?;
+  insert_pre_client(
+    &pool,
+    "unpaired-thumb-index",
+    None,
+    Some(b"sealed-name"),
+    None,
+    None,
+    None,
+    Some("idx-thumb-only"),
+  )
+  .await?;
+  expect_preflight_error(
+    apply_contract(&pool).await,
+    "unpaired mTLS ciphertext/index",
+  )?;
   Ok(())
 }
 

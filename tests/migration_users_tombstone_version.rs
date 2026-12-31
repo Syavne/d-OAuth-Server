@@ -179,13 +179,14 @@ async fn migration_users_tombstone_version_trigger_bumps_on_every_update() -> Re
     .execute(&pool)
     .await?;
   let (version, updated_at) = version_and_updated_at(&pool, id).await?;
-  assert!(
-    d_oauth::db::user_repo::disable_user(&pool, id)
-      .await
-      .map_err(|error| TestError::Setup(format!("disable_user failed: {error}")))?,
-    "disable_user updates the row"
-  );
-  let (version, updated_at) = expect_bumped(&pool, id, version, updated_at, "disable_user").await?;
+  let disabled = sqlx::query("UPDATE users SET disabled = true WHERE id = $1")
+    .bind(id)
+    .execute(&pool)
+    .await?
+    .rows_affected()
+    == 1;
+  assert!(disabled, "disable update touches the row");
+  let (version, updated_at) = expect_bumped(&pool, id, version, updated_at, "disable").await?;
 
   assert!(
     d_oauth::db::user_repo::set_totp_enabled(&pool, id, false)

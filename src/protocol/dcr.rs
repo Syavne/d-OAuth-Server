@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::config::{Config, DcrRedirectPolicy};
 use crate::crypto::secret as secret_crypto;
@@ -705,8 +706,8 @@ pub(crate) async fn hash_secret(config: &Config, secret: &str) -> Result<String,
     32,
   )
   .map_err(AppError::internal)?;
-  let owned = secret.to_owned();
-  tokio::task::spawn_blocking(move || secret_crypto::hash_secret(&owned, &params))
+  let owned = Zeroizing::new(secret.to_owned());
+  tokio::task::spawn_blocking(move || secret_crypto::hash_secret(owned.as_str(), &params))
     .await
     .map_err(AppError::internal)?
     .map_err(AppError::internal)

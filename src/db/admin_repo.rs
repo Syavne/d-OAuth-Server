@@ -31,7 +31,7 @@ pub struct LockedUserRow {
 /// Take the transaction-scoped admin guard lock shared with bootstrap.
 ///
 /// The advisory lock key is deliberately the same `hashtext` value
-/// `admin bootstrap` holds at session level.
+/// `admin bootstrap` holds in its transaction.
 ///
 /// # Errors
 /// Returns an error on any database failure.
@@ -195,6 +195,21 @@ pub async fn other_protected_count(
 /// # Errors
 /// Returns an error on any database failure.
 pub async fn protected_admin_count(pool: &PgPool) -> Result<i64, AppError> {
+  protected_admin_count_on(pool).await
+}
+
+/// Count the protected administrator set inside the caller's transaction.
+///
+/// # Errors
+/// Returns an error on any database failure.
+pub async fn protected_admin_count_tx(tx: &mut Transaction<'_, Postgres>) -> Result<i64, AppError> {
+  protected_admin_count_on(&mut **tx).await
+}
+
+async fn protected_admin_count_on<'e, E>(executor: E) -> Result<i64, AppError>
+where
+  E: sqlx::Executor<'e, Database = Postgres>,
+{
   let count = sqlx::query_scalar!(
     r#"SELECT COUNT(*) AS "count!"
          FROM users u
@@ -210,7 +225,7 @@ pub async fn protected_admin_count(pool: &PgPool) -> Result<i64, AppError> {
             )
           )"#,
   )
-  .fetch_one(pool)
+  .fetch_one(executor)
   .await?;
   Ok(count)
 }

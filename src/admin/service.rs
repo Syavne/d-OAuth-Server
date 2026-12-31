@@ -16,7 +16,7 @@
 //! the operation would leave zero protected administrators. The check and the
 //! mutation run in one transaction holding
 //! `pg_advisory_xact_lock(hashtext('d_oauth_admin_bootstrap'))`, the same key
-//! `admin bootstrap` holds at session level, so break-glass bootstrap and
+//! `admin bootstrap` holds in its transaction, so break-glass bootstrap and
 //! removals serialize.
 //!
 //! Purge-before-flag: disable/tombstone abort the transaction (and leave the
@@ -33,11 +33,7 @@ use zeroize::Zeroizing;
 
 use crate::{
   config::Config,
-  crypto::{
-    field::open_text,
-    secret::{Argon2Params as SecretArgon2Params, hash_secret},
-    totp,
-  },
+  crypto::{field::open_text, totp},
   db::{
     admin_repo,
     scope_repo::{self, ScopeUpsertState},
@@ -165,16 +161,9 @@ pub async fn create_user(
   if email.trim().is_empty() || password.trim().is_empty() {
     return Err(ServiceError::InvalidInput);
   }
-  let configured = &deps.config.argon2;
-  let params = SecretArgon2Params::new(
-    configured.memory_kib,
-    configured.iterations,
-    configured.parallelism,
-    32,
-  )
-  .map_err(|error| ServiceError::App(AppError::internal(error)))?;
-  let password_hash =
-    hash_secret(password, &params).map_err(|error| ServiceError::App(AppError::internal(error)))?;
+  let password_hash = crate::protocol::dcr::hash_secret(deps.config, password)
+    .await
+    .map_err(ServiceError::App)?;
   user_repo::create_user(
     deps.pool,
     deps.keys,
@@ -462,10 +451,20 @@ pub async fn upsert_scope(
   })
 }
 
+/// Outcome of a disable mutation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisableOutcome {
+  /// The row was marked disabled and the subject's Redis state was purged.
+  Disabled,
+  /// The target was already tombstoned; no row or Redis state changed.
+  AlreadyTombstoned,
+}
+
 /// Disable a user under the admin guard: refuse the last protected
 /// administrator before any Redis purge, purge the subject's ephemeral state
 /// fail-closed, then flip `disabled = true`. Disabling an already-tombstoned
-/// user is a no-op that leaves the tombstone intact.
+/// user is a no-op that leaves the tombstone intact and reports
+/// [`DisableOutcome::AlreadyTombstoned`].
 ///
 /// # Errors
 /// Returns [`ServiceError::LastAdmin`] when the protected set would become
@@ -476,7 +475,7 @@ pub async fn disable_user(
   conn: &mut RedisConn,
   store: &Store,
   user_id: Uuid,
-) -> Result<(), ServiceError> {
+) -> Result<DisableOutcome, ServiceError> {
   remove_user_guarded(deps, conn, store, user_id, false).await
 }
 
@@ -495,7 +494,9 @@ pub async fn tombstone_user(
   store: &Store,
   user_id: Uuid,
 ) -> Result<(), ServiceError> {
-  remove_user_guarded(deps, conn, store, user_id, true).await
+  remove_user_guarded(deps, conn, store, user_id, true)
+    .await
+    .map(|_| ())
 }
 
 /// Purge a user's Redis ephemeral state without changing the Postgres row.
@@ -583,7 +584,7 @@ async fn remove_user_guarded(
   store: &Store,
   user_id: Uuid,
   tombstone: bool,
-) -> Result<(), ServiceError> {
+) -> Result<DisableOutcome, ServiceError> {
   let mut tx = deps.pool.begin().await?;
   admin_repo::lock_admin_guard(&mut tx).await?;
   let Some(target) = admin_repo::lock_user_row(&mut tx, user_id).await? else {
@@ -594,7 +595,7 @@ async fn remove_user_guarded(
     // A tombstoned user is already disabled and purged; never rewrite the
     // row (which would clear the tombstone and allow a later enable).
     tx.rollback().await?;
-    return Ok(());
+    return Ok(DisableOutcome::AlreadyTombstoned);
   }
   let email = open_text(deps.keys, &target.email_enc)
     .map_err(|error| ServiceError::App(AppError::from(error)))?;
@@ -614,5 +615,5 @@ async fn remove_user_guarded(
 
   admin_repo::disable_user_row(&mut tx, user_id, tombstone).await?;
   tx.commit().await?;
-  Ok(())
+  Ok(DisableOutcome::Disabled)
 }

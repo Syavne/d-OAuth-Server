@@ -753,4 +753,4 @@ d-oauth-server healthcheck --url http://127.0.0.1:8081/health/ready
 - `scripts/release_notes.py` for rendering a tag's GitHub Release body from
   the exact `docs/CHANGELOG.md` section, excluding reference definitions, plus
   the signed image digest (`scripts/test_release_notes.py` covers the
-  fail-closed cases).
+  fail-closed cases and runs in the PR-gated `manifest-lint` job).

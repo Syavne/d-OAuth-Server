@@ -99,6 +99,7 @@ cargo test --doc
 cargo audit
 cargo deny check
 python3 scripts/check_doc_links.py
+python3 scripts/test_release_notes.py
 ```
 
 The measured coverage baseline, the per-module floors, the flow-by-level
