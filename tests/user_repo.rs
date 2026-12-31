@@ -217,7 +217,10 @@ async fn user_repo_admin_and_password_rotation() -> TestResult {
   )
   .await?;
   assert!(!user_repo::has_any_admin(&pool).await?);
-  assert!(user_repo::set_admin(&pool, user.id, true).await?);
+  sqlx::query("UPDATE users SET is_admin = true WHERE id = $1")
+    .bind(user.id)
+    .execute(&pool)
+    .await?;
   assert!(user_repo::has_any_admin(&pool).await?);
 
   // A disabled admin does not count toward the bootstrap gate.

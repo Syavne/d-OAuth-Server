@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE users SET is_admin = $2, updated_at = now() WHERE id = $1",
+  "query": "UPDATE users SET disabled = true, tombstone = $2 WHERE id = $1",
   "describe": {
     "columns": [],
     "parameters": {
@@ -11,5 +11,5 @@
     },
     "nullable": []
   },
-  "hash": "abb5d49d09041d7f1323b2b6a87b3eb42f9751cace175752ac150566f2088fc7"
+  "hash": "d617ef4b38961102b4c7be58595a380cc073c357e7cdb2cb11edbe2cddce7fa7"
 }

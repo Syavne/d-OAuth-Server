@@ -219,7 +219,7 @@ pub(super) async fn create_user(
   };
   if with_totp {
     let secret = totp::generate_secret()?;
-    let blob = totp::encrypt_secret(&harness.config.keys, &secret)?;
+    let blob = totp::encrypt_secret(&harness.config.keys, secret.as_str())?;
     if !user_repo::set_totp_secret(&harness.pool, user.id, &blob).await? {
       return Err(TestError::Unexpected("totp enroll failed".to_owned()));
     }
@@ -231,7 +231,7 @@ pub(super) async fn create_user(
     if !user_repo::set_recovery_codes(&harness.pool, user.id, &hashes).await? {
       return Err(TestError::Unexpected("recovery store failed".to_owned()));
     }
-    user.totp_secret = Some(secret);
+    user.totp_secret = Some(secret.to_string());
     user.recovery_codes = codes;
   }
   Ok(user)

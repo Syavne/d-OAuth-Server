@@ -192,7 +192,7 @@ pub async fn apply(context: &Context, file: &SyncFile) -> Result<SyncReport, Cli
   for entry in &file.scopes {
     scope::validate(&entry.name)?;
     match scope::upsert(
-      context.pool(),
+      context,
       &entry.name,
       entry.description.as_deref(),
       entry.enabled,

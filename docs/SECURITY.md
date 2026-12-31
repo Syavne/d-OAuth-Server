@@ -698,6 +698,20 @@ configure one as fail-open is a load-time error.
   outage fails closed and leaves the user enabled. Records with no subject
   (`par:`, `pending:`, `dpop_jti:`, `client_assertion_jti:`, `rotation:`,
    `totp_replay:`, rate-limit counters) are untouched.
+- The last enabled administrator cannot be removed. `user disable`, the
+  shared-service `tombstone_user` mutation, `user revoke-scope`, the
+  shared-service `set_admin` demotion, and catalog-scope disable/delete or
+  `config sync` disable (when disabling an `admin:users:*` entitlement scope
+  would leave the protected set empty) refuse to remove the last enabled
+  administrator: the protected set is enabled users with
+  `is_admin = true` OR an enabled `admin:users:*` catalog entitlement, and the
+  refusal is a payload-free `Conflict` / `LastAdmin` that happens BEFORE any
+  Redis purge so the account and its tokens stay intact. The check and the
+  mutation run in one transaction holding
+  `pg_advisory_xact_lock(hashtext('d_oauth_admin_bootstrap'))`, the same key
+  break-glass `admin bootstrap --force` holds at session level, so bootstrap
+  and removals serialize and two concurrent disables cannot both pass. A
+  tombstoned user is never re-enabled.
 - A password change (`change_password`) or TOTP re-enrollment
   (`confirm_totp`) ends the subject's other login sessions (records plus
   `:meta` sidecars) via the same session sweep, scoped to the subject minus

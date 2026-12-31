@@ -15,7 +15,8 @@ Usage:
 
 The `security` aggregate is exactly the ten core modules: crypto, jose,
 protocol, db, store, state, middleware, keys, error, routes. `ui`, `config`,
-and `tls` carry per-module floors only and are excluded from the aggregate.
+`tls`, and `admin` carry per-module floors only and are excluded from the
+aggregate.
 
 `--band F` is a measurement-noise tolerance (percentage points) for the
 per-module checks only: a module passes when `pct + F >= floor`. Line
@@ -53,6 +54,7 @@ EXCLUDE_RE = re.compile(EXCLUDE_PATTERN)
 # the reporting order from the plan and is stable for tests and docs.
 MODULE_SPECS = {
   "crypto": "src/crypto/",
+  "admin": "src/admin/",
   "jose": "src/jose/",
   "protocol": "src/protocol/",
   "db": "src/db/",
@@ -68,6 +70,7 @@ MODULE_SPECS = {
 }
 MODULE_ORDER = (
   "crypto",
+  "admin",
   "jose",
   "protocol",
   "db",
@@ -81,8 +84,8 @@ MODULE_ORDER = (
   "routes",
   "tls",
 )
-# The ten-module aggregate. ui/config/tls are deliberately absent: they are
-# operator-facing/peripheral and carry per-module floors only.
+# The ten-module aggregate. ui/config/tls/admin are deliberately absent: they
+# are operator-facing/peripheral and carry per-module floors only.
 CORE_MODULES = (
   "crypto",
   "jose",

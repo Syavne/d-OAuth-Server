@@ -86,10 +86,10 @@ The coverage job runs every target (lib, integration, and end-to-end) under
 aggregate floors: global 89.0 and the security aggregate at 90.0 (the ten core
 modules: crypto, jose, protocol, db, store, state, middleware, keys, error,
 routes). Each module also carries its own floor in
-`scripts/coverage_floors.json`: crypto 93.0, jose 89.0, protocol 91.0, db 91.0,
-store 87.0, state 75.0, middleware 92.0, ui 87.0, config 94.0, keys 88.0,
-error 89.0, routes 92.0, and tls 94.0. `ui`, `config`, and `tls` are outside
-the security aggregate. Instrumented line counts follow the compiler's source
+`scripts/coverage_floors.json`: crypto 93.0, admin 93.0, jose 89.0, protocol
+91.0, db 91.0, store 87.0, state 75.0, middleware 92.0, ui 87.0, config 94.0,
+keys 88.0, error 89.0, routes 92.0, and tls 94.0. `ui`, `config`, `tls`, and
+`admin` are outside the security aggregate. Instrumented line counts follow the compiler's source
 attribution, so the floors are keyed to the toolchain pinned in
 `rust-toolchain.toml`: when the pin moves, re-measure the baseline and reset the
 floors in the same commit (see [TEST-COVERAGE.md](TEST-COVERAGE.md)).

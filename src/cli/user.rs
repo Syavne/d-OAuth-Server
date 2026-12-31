@@ -1,35 +1,45 @@
 //! `user` subcommands: create, enroll TOTP, disable, and scope entitlements.
-
-use std::fmt;
+//!
+//! Thin wrappers over [`crate::admin::service`]: the service owns every user
+//! mutation and the last-admin guard, while this module keeps the CLI flags,
+//! prints, audit events, and error mapping unchanged.
 
 use uuid::Uuid;
-use zeroize::Zeroizing;
 
-use super::{
-  context::{CliError, Context, audit, require_nonempty},
-  secret,
+use super::context::{CliError, Context, audit, require_nonempty};
+pub use crate::admin::service::Enrollment;
+use crate::{
+  admin::service::{self, ServiceDeps, ServiceError},
+  db::user_repo::UserRecord,
+  error::AppError,
 };
-use crate::{db::user_repo, error::AppError};
 
-/// The one-time TOTP enrollment material printed to the operator.
-///
-/// `Debug` is redacted: the secret and the `otpauth://` URI (which embeds the
-/// secret) print their lengths plus `[REDACTED]` only.
-pub struct Enrollment {
-  /// Base32 TOTP secret (shown once), wiped on drop.
-  pub secret: Zeroizing<String>,
-  /// `otpauth://` URI for authenticator apps (embeds the secret).
-  pub uri: Zeroizing<String>,
+pub(super) fn service_deps(context: &Context) -> ServiceDeps<'_> {
+  let config = context.config();
+  ServiceDeps {
+    pool: context.pool(),
+    keys: &config.keys,
+    config: config.as_ref(),
+  }
 }
 
-impl fmt::Debug for Enrollment {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    f.debug_struct("Enrollment")
-      .field("secret", &"[REDACTED]")
-      .field("secret_len", &self.secret.len())
-      .field("uri", &"[REDACTED]")
-      .field("uri_len", &self.uri.len())
-      .finish()
+/// Map a service failure onto the CLI error surface, keeping the
+/// payload-free duplicate/not-found semantics and adding `Conflict` for the
+/// last-admin refusal.
+impl From<ServiceError> for CliError {
+  fn from(error: ServiceError) -> Self {
+    match error {
+      ServiceError::NotFound => CliError::NotFound("user not found".to_owned()),
+      ServiceError::DuplicateEmail => {
+        CliError::AlreadyExists("user email already exists".to_owned())
+      }
+      ServiceError::ScopeNotFound => CliError::NotFound("scope not found".to_owned()),
+      ServiceError::LastAdmin => CliError::Conflict("last enabled administrator".to_owned()),
+      ServiceError::Tombstoned => CliError::Conflict("user is tombstoned".to_owned()),
+      ServiceError::InvalidInput => CliError::Input("required user field is empty".to_owned()),
+      ServiceError::App(error) => CliError::App(error),
+      ServiceError::Store(error) => CliError::Store(error),
+    }
   }
 }
 
@@ -49,21 +59,8 @@ pub async fn create(
 ) -> Result<(), CliError> {
   let email = normalized_email(email)?;
   require_nonempty(password, "password")?;
-  let password_hash = secret::hash_password(context.config(), password)?;
-
-  let record = user_repo::create_user(
-    context.pool(),
-    &context.config().keys,
-    &user_repo::NewUser {
-      email: email.clone(),
-      password_hash,
-      is_admin: admin,
-      must_change_password: true,
-    },
-  )
-  .await
-  .map_err(map_user_repo_error)?;
-
+  let deps = service_deps(context);
+  let record = service::create_user(&deps, &email, password, admin).await?;
   audit("user.create", &email);
   println!("created user {email} (id {})", record.id);
   Ok(())
@@ -75,26 +72,11 @@ pub async fn create(
 /// Returns [`CliError`] when the user is missing or the write fails.
 pub async fn enroll_totp(context: &Context, email: &str) -> Result<Enrollment, CliError> {
   let email = normalized_email(email)?;
-  let id = find_user_id(context, &email).await?;
-  let totp_secret = secret::generate_totp_secret()?;
-  let blob = secret::encrypt_totp(context.config(), totp_secret.as_str())?;
-
-  let updated = user_repo::set_totp_secret(context.pool(), id, &blob)
-    .await
-    .map_err(map_user_repo_error)?;
-  if !updated {
-    return Err(CliError::NotFound("user not found".to_owned()));
-  }
-
+  let record = find_user_record(context, &email).await?;
+  let deps = service_deps(context);
+  let enrollment = service::enroll_totp(&deps, record.id).await?;
   audit("user.enroll_totp", &email);
-  Ok(Enrollment {
-    uri: Zeroizing::new(secret::otpauth_uri(
-      &context.config().issuer,
-      &email,
-      totp_secret.as_str(),
-    )),
-    secret: totp_secret,
-  })
+  Ok(enrollment)
 }
 
 /// Disable a user account.
@@ -102,30 +84,22 @@ pub async fn enroll_totp(context: &Context, email: &str) -> Result<Enrollment, C
 /// The user's Redis ephemeral state (sessions, tokens, grants, codes, device
 /// records, and the lockout counter) is purged BEFORE the Postgres `disabled`
 /// flag flips, mirroring the DCR `DELETE` ordering. A Redis or connect failure
-/// fails closed: the command errors and the user stays enabled.
+/// fails closed: the command errors and the user stays enabled. The last
+/// enabled administrator cannot be disabled.
 ///
 /// # Errors
 /// Returns [`CliError`] when the user is missing, when Redis is unavailable,
-/// or when a write fails.
+/// when the request is refused as last-admin (`Conflict`), or when a write
+/// fails.
 pub async fn disable(context: &Context, email: &str) -> Result<(), CliError> {
   let email = email.trim();
   require_nonempty(email, "email")?;
-  let record = user_repo::find_by_email(context.pool(), &context.config().keys, email)
-    .await
-    .map_err(map_user_repo_error)?
-    .ok_or_else(|| CliError::NotFound("user not found".to_owned()))?;
+  let record = find_user_record(context, email).await?;
   let state = crate::state::AppState::connect(context.config().clone()).await?;
   let store = crate::store::Store::from_config(&context.config().redis);
   let mut conn = state.redis.clone();
-  crate::protocol::purge::purge_subject(&mut conn, &store, &record.email, &record.id.to_string())
-    .await
-    .map_err(CliError::from)?;
-  let updated = user_repo::disable_user(context.pool(), record.id)
-    .await
-    .map_err(map_user_repo_error)?;
-  if !updated {
-    return Err(CliError::NotFound("user not found".to_owned()));
-  }
+  let deps = service_deps(context);
+  service::disable_user(&deps, &mut conn, &store, record.id).await?;
   audit("user.disable", &record.email);
   println!("disabled user {}", record.email);
   Ok(())
@@ -147,16 +121,12 @@ pub async fn disable(context: &Context, email: &str) -> Result<(), CliError> {
 pub async fn unlock(context: &Context, email: &str) -> Result<u64, CliError> {
   let email = email.trim();
   require_nonempty(email, "email")?;
-  let record = user_repo::find_by_email(context.pool(), &context.config().keys, email)
-    .await
-    .map_err(map_user_repo_error)?
-    .ok_or_else(|| CliError::NotFound("user not found".to_owned()))?;
+  let record = find_user_record(context, email).await?;
   let state = crate::state::AppState::connect(context.config().clone()).await?;
   let store = crate::store::Store::from_config(&context.config().redis);
   let mut conn = state.redis.clone();
-  let removed = user_repo::unlock_login(&mut conn, &store, &record.email)
-    .await
-    .map_err(CliError::from)?;
+  let deps = service_deps(context);
+  let removed = service::unlock_account(&deps, &mut conn, &store, record.id).await?;
   audit("user.unlock", &record.email);
   Ok(removed)
 }
@@ -168,38 +138,26 @@ pub async fn unlock(context: &Context, email: &str) -> Result<u64, CliError> {
 /// failure.
 pub async fn grant_scope(context: &Context, email: &str, scope: &str) -> Result<(), CliError> {
   let email = normalized_email(email)?;
-  let user_id = find_user_id(context, &email).await?;
-  ensure_scope_exists(context, scope).await?;
-
-  sqlx::query(
-    "INSERT INTO user_scopes (user_id, scope_name, granted_at, granted_by)
-     VALUES ($1, $2, now(), $1)
-     ON CONFLICT (user_id, scope_name) DO NOTHING",
-  )
-  .bind(user_id)
-  .bind(scope)
-  .execute(context.pool())
-  .await?;
-
+  let record = find_user_record(context, &email).await?;
+  let deps = service_deps(context);
+  service::grant_entitlement(&deps, record.id, scope, Some(record.id)).await?;
   audit("user.grant_scope", &format!("{email}:{scope}"));
   println!("granted scope {scope} to {email}");
   Ok(())
 }
 
-/// Revoke a catalog scope entitlement from a user (idempotent).
+/// Revoke a catalog scope entitlement from a user (idempotent). Revoking an
+/// `admin:users:*` entitlement that would leave no enabled administrator is
+/// refused.
 ///
 /// # Errors
-/// Returns [`CliError`] when the user is missing or the delete fails.
+/// Returns [`CliError`] when the user is missing, the revocation is refused
+/// as last-admin (`Conflict`), or the delete fails.
 pub async fn revoke_scope(context: &Context, email: &str, scope: &str) -> Result<(), CliError> {
   let email = normalized_email(email)?;
-  let user_id = find_user_id(context, &email).await?;
-
-  sqlx::query("DELETE FROM user_scopes WHERE user_id = $1 AND scope_name = $2")
-    .bind(user_id)
-    .bind(scope)
-    .execute(context.pool())
-    .await?;
-
+  let record = find_user_record(context, &email).await?;
+  let deps = service_deps(context);
+  service::revoke_entitlement(&deps, record.id, scope).await?;
   audit("user.revoke_scope", &format!("{email}:{scope}"));
   println!("revoked scope {scope} from {email}");
   Ok(())
@@ -211,26 +169,26 @@ pub async fn revoke_scope(context: &Context, email: &str, scope: &str) -> Result
 /// Returns [`CliError`] when the user is missing or the read fails.
 pub async fn list_scopes(context: &Context, email: &str) -> Result<Vec<String>, CliError> {
   let email = normalized_email(email)?;
-  let user_id = find_user_id(context, &email).await?;
-  let scopes: Vec<String> =
-    sqlx::query_scalar("SELECT scope_name FROM user_scopes WHERE user_id = $1 ORDER BY scope_name")
-      .bind(user_id)
-      .fetch_all(context.pool())
-      .await?;
-  Ok(scopes)
+  let record = find_user_record(context, &email).await?;
+  let deps = service_deps(context);
+  Ok(service::list_entitlements(&deps, record.id).await?)
 }
 
-/// Resolve a user id by email through the repository's encrypted lookup
-/// (blind index only; there is no plaintext fallback).
+/// Resolve a user id by email through the service's encrypted lookup (blind
+/// index only; there is no plaintext fallback).
 ///
 /// # Errors
 /// Returns [`CliError::NotFound`] when no such user exists. The message is
 /// payload-free: it never echoes the submitted email.
 pub async fn find_user_id(context: &Context, email: &str) -> Result<Uuid, CliError> {
-  user_repo::find_by_email(context.pool(), &context.config().keys, email)
-    .await
-    .map_err(map_user_repo_error)?
-    .map(|record| record.id)
+  let record = find_user_record(context, email).await?;
+  Ok(record.id)
+}
+
+async fn find_user_record(context: &Context, email: &str) -> Result<UserRecord, CliError> {
+  let deps = service_deps(context);
+  service::find_user_by_email(&deps, email)
+    .await?
     .ok_or_else(|| CliError::NotFound("user not found".to_owned()))
 }
 
@@ -241,16 +199,6 @@ pub(super) fn map_user_repo_error(error: AppError) -> CliError {
     AppError::DuplicateEmail => CliError::AlreadyExists("user email already exists".to_owned()),
     other => CliError::App(other),
   }
-}
-
-async fn ensure_scope_exists(context: &Context, scope: &str) -> Result<(), CliError> {
-  let name: Option<String> = sqlx::query_scalar("SELECT name FROM scopes WHERE name = $1")
-    .bind(scope)
-    .fetch_optional(context.pool())
-    .await?;
-  name
-    .map(|_| ())
-    .ok_or_else(|| CliError::NotFound(format!("scope {scope}")))
 }
 
 fn normalized_email(email: &str) -> Result<String, CliError> {

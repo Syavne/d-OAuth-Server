@@ -3,6 +3,7 @@
   "security": 90.0,
   "modules": {
     "crypto": 93.0,
+    "admin": 93.0,
     "jose": 89.0,
     "protocol": 91.0,
     "db": 91.0,

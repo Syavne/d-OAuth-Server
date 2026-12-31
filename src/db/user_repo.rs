@@ -72,6 +72,10 @@ pub struct UserRecord {
   pub must_change_password: bool,
   /// Whether the account is disabled.
   pub disabled: bool,
+  /// Whether the account is tombstoned (soft-removed, never re-enabled).
+  pub tombstone: bool,
+  /// Optimistic-concurrency version, bumped by the `users_bump_version` trigger.
+  pub version: i64,
   /// Whether TOTP second-factor is enabled.
   pub totp_enabled: bool,
   /// When the password was last set, if ever.
@@ -140,7 +144,8 @@ pub async fn create_user(
        VALUES ($1, $2, $3, $4, $5, $6,
                CASE WHEN $6 THEN NULL ELSE now() END, now(), now())
        RETURNING id, email_enc, is_admin,
-                 must_change_password, disabled, totp_enabled, password_changed_at"#,
+                 must_change_password, disabled, tombstone, version,
+                 totp_enabled, password_changed_at"#,
     Uuid::new_v4(),
     enc,
     index,
@@ -157,6 +162,8 @@ pub async fn create_user(
     is_admin: row.is_admin,
     must_change_password: row.must_change_password,
     disabled: row.disabled,
+    tombstone: row.tombstone,
+    version: row.version,
     totp_enabled: row.totp_enabled,
     password_changed_at: row.password_changed_at,
   })
@@ -178,7 +185,7 @@ pub async fn find_by_email(
   let candidates = blind_index_candidates(keys, &canonical);
   let row = sqlx::query!(
     r#"SELECT id, email_enc, is_admin, must_change_password,
-              disabled, totp_enabled, password_changed_at
+              disabled, tombstone, version, totp_enabled, password_changed_at
          FROM users
         WHERE email_index = ANY($1)"#,
     &candidates,
@@ -194,6 +201,49 @@ pub async fn find_by_email(
         is_admin: row.is_admin,
         must_change_password: row.must_change_password,
         disabled: row.disabled,
+        tombstone: row.tombstone,
+        version: row.version,
+        totp_enabled: row.totp_enabled,
+        password_changed_at: row.password_changed_at,
+      })
+    })
+    .transpose()
+}
+
+/// Find a user by primary key; `None` when absent.
+///
+/// Mirrors [`find_by_email`]'s encrypted-email decoding: the stored `email_enc`
+/// is always opened and an unopenable/NULL ciphertext fails closed with
+/// [`AppError::PiiDecrypt`].
+///
+/// # Errors
+/// Returns [`AppError::PiiDecrypt`] when the matched row's ciphertext fails
+/// to open, or a masked error on any database failure.
+pub async fn find_by_id(
+  pool: &sqlx::PgPool,
+  keys: &KeyRing,
+  id: Uuid,
+) -> Result<Option<UserRecord>, AppError> {
+  let row = sqlx::query!(
+    r#"SELECT id, email_enc, is_admin, must_change_password,
+              disabled, tombstone, version, totp_enabled, password_changed_at
+         FROM users
+        WHERE id = $1"#,
+    id,
+  )
+  .fetch_optional(pool)
+  .await
+  .map_err(map_pii_decode)?;
+  row
+    .map(|row| {
+      decrypt_stored_email(keys, &row.email_enc).map(|email| UserRecord {
+        id: row.id,
+        email,
+        is_admin: row.is_admin,
+        must_change_password: row.must_change_password,
+        disabled: row.disabled,
+        tombstone: row.tombstone,
+        version: row.version,
         totp_enabled: row.totp_enabled,
         password_changed_at: row.password_changed_at,
       })
@@ -367,47 +417,20 @@ pub use totp::{
 /// # Errors
 /// Returns an error on any database failure.
 pub async fn disable_user(pool: &sqlx::PgPool, user_id: Uuid) -> Result<bool, AppError> {
-  let result = sqlx::query!(
-    r#"UPDATE users SET disabled = true, updated_at = now() WHERE id = $1"#,
-    user_id,
-  )
-  .execute(pool)
-  .await?;
+  let result = sqlx::query!(r#"UPDATE users SET disabled = true WHERE id = $1"#, user_id,)
+    .execute(pool)
+    .await?;
   Ok(result.rows_affected() == 1)
 }
 
-/// Promote (`true`) or demote (`false`) an administrator.
-///
-/// Returns whether a user row was updated.
-///
-/// # Errors
-/// Returns an error on any database failure.
-pub async fn set_admin(
-  pool: &sqlx::PgPool,
-  user_id: Uuid,
-  is_admin: bool,
-) -> Result<bool, AppError> {
-  let result = sqlx::query!(
-    r#"UPDATE users SET is_admin = $2, updated_at = now() WHERE id = $1"#,
-    user_id,
-    is_admin,
-  )
-  .execute(pool)
-  .await?;
-  Ok(result.rows_affected() == 1)
-}
-
-/// Whether any enabled administrator account exists (bootstrap gate).
+/// Whether any protected administrator exists (the shared last-admin guard's
+/// protected set: enabled `is_admin` users or enabled `admin:users:*`
+/// entitlements).
 ///
 /// # Errors
 /// Returns an error on any database failure.
 pub async fn has_any_admin(pool: &sqlx::PgPool) -> Result<bool, AppError> {
-  let exists = sqlx::query_scalar!(
-    r#"SELECT EXISTS(SELECT 1 FROM users WHERE is_admin AND NOT disabled) AS "exists!""#,
-  )
-  .fetch_one(pool)
-  .await?;
-  Ok(exists)
+  Ok(crate::db::admin_repo::protected_admin_count(pool).await? > 0)
 }
 
 /// Set a new password hash, clear `must_change_password`, and stamp
@@ -424,8 +447,7 @@ pub async fn set_password(
     r#"UPDATE users
           SET password_hash = $2,
               must_change_password = false,
-              password_changed_at = now(),
-              updated_at = now()
+              password_changed_at = now()
         WHERE id = $1"#,
     user_id,
     password_hash,

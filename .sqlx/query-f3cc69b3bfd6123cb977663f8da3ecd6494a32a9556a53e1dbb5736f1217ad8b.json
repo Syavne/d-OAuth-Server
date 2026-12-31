@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(\n         SELECT 1 FROM users u\n          WHERE u.id = $1\n            AND NOT u.disabled\n            AND (\n              u.is_admin\n              OR EXISTS (\n                SELECT 1 FROM user_scopes us\n                  JOIN scopes s ON s.name = us.scope_name\n                 WHERE us.user_id = u.id\n                   AND s.enabled\n                   AND us.scope_name LIKE 'admin:users:%'\n                   AND us.scope_name <> $2\n              )\n            )\n       ) AS \"protected!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "protected!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "f3cc69b3bfd6123cb977663f8da3ecd6494a32a9556a53e1dbb5736f1217ad8b"
+}

@@ -25,19 +25,17 @@
 
 use std::{fmt, path::Path};
 
-use base64::Engine as _;
-use ring::rand::{SecureRandom as _, SystemRandom};
-use sqlx::{PgConnection, PgPool};
+use sqlx::PgPool;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::context::{CliError, audit, require_nonempty};
 use super::secret;
 use super::user::map_user_repo_error;
-use crate::{config::Config, db::user_repo};
-
-/// Bytes of entropy in a generated bootstrap password (256-bit).
-const GENERATED_BYTES: usize = 32;
+use crate::{
+  config::Config,
+  db::{admin_repo, user_repo},
+};
 
 /// How the bootstrap password was supplied.
 ///
@@ -115,22 +113,6 @@ pub fn resolve_password(password_file: Option<&Path>) -> Result<BootstrapPasswor
   }
 }
 
-/// Generate a fresh 256-bit password, base64-encoded (43 characters).
-///
-/// The password is held in [`Zeroizing`] so it is wiped on drop.
-///
-/// # Errors
-/// Returns [`CliError::Crypto`] when OS randomness is unavailable.
-pub fn generate_password() -> Result<Zeroizing<String>, CliError> {
-  let mut bytes = Zeroizing::new([0u8; GENERATED_BYTES]);
-  SystemRandom::new()
-    .fill(&mut bytes[..])
-    .map_err(|_| CliError::Crypto("operating-system randomness unavailable".to_owned()))?;
-  Ok(Zeroizing::new(
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&bytes[..]),
-  ))
-}
-
 /// Create the first admin: advisory-locked existence gate plus a repository
 /// insert.
 ///
@@ -158,7 +140,7 @@ pub async fn bootstrap(
       require_nonempty(&password, "password")?;
       (password, false)
     }
-    BootstrapPassword::Generate => (generate_password()?, true),
+    BootstrapPassword::Generate => (crate::admin::service::generate_password()?, true),
   };
   // Hash before taking the lock so the lock is held only for the check and the
   // insert. The plaintext below is never logged and never stored; only the
@@ -176,7 +158,6 @@ pub async fn bootstrap(
   let outcome = bootstrap_locked(
     config,
     pool,
-    &mut conn,
     &email,
     &password_hash,
     force,
@@ -193,21 +174,17 @@ pub async fn bootstrap(
 /// still serializes across processes.
 static BOOTSTRAP_MUTEX: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Run the admin-count gate and the user-repository insert while the advisory
-/// lock is held by `conn`.
+/// Run the protected-admin-count gate and the user-repository insert while
+/// the advisory lock is held by `conn`.
 async fn bootstrap_locked(
   config: &Config,
   pool: &PgPool,
-  conn: &mut PgConnection,
   email: &str,
   password_hash: &str,
   force: bool,
   generated_password: Option<Zeroizing<String>>,
 ) -> Result<BootstrapOutcome, CliError> {
-  let existing: i64 =
-    sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE is_admin AND NOT disabled")
-      .fetch_one(&mut *conn)
-      .await?;
+  let existing = admin_repo::protected_admin_count(pool).await?;
 
   if existing > 0 && !force {
     audit("admin.bootstrap.refused", email);
@@ -237,9 +214,7 @@ async fn bootstrap_locked(
   .await
   .map_err(map_user_repo_error)?;
 
-  let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE is_admin AND NOT disabled")
-    .fetch_one(&mut *conn)
-    .await?;
+  let total = admin_repo::protected_admin_count(pool).await?;
   audit("admin.bootstrap.created", email);
   audit("admin.count.changed", &total.to_string());
 

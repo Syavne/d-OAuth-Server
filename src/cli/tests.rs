@@ -24,7 +24,7 @@ use super::{
 use crate::{
   config::Config,
   crypto::totp,
-  db::{client_repo, redirect_repo, resource_repo, user_repo},
+  db::{client_repo, redirect_repo, resource_repo, scope_repo, user_repo, user_scope_repo},
   keys::{KeyId, KeyRing},
   state::{AppState, RedisConn},
   ui::login::{
@@ -1660,6 +1660,77 @@ async fn user_disable_purges_ephemeral_state() -> Result<(), TestError> {
   Ok(())
 }
 
+/// `user disable` refuses the last enabled administrator (Conflict) and
+/// leaves the row enabled.
+#[tokio::test]
+async fn user_disable_last_admin_refused() -> Result<(), TestError> {
+  let (_harness, context) = test_support::context().await?;
+  let email = test_support::unique_email("last-admin-disable");
+  user::create(&context, &email, true, PASSWORD).await?;
+
+  match user::disable(&context, &email).await {
+    Err(CliError::Conflict(message)) => {
+      if message.contains(&email) || message.contains('@') {
+        return Err(TestError::Harness(format!(
+          "conflict error leaked the email: {message}"
+        )));
+      }
+    }
+    Err(other) => return Err(TestError::Harness(format!("unexpected error: {other:?}"))),
+    Ok(()) => {
+      return Err(TestError::Missing(
+        "disabling the last admin must be refused",
+      ));
+    }
+  }
+
+  let record = user_repo::find_by_email(context.pool(), &context.config().keys, &email)
+    .await?
+    .ok_or(TestError::Missing("admin row"))?;
+  if record.disabled {
+    return Err(TestError::Harness(
+      "the refused last admin must stay enabled".to_owned(),
+    ));
+  }
+  Ok(())
+}
+
+/// `user revoke-scope` refuses to strip the only `admin:users:*` entitlement
+/// that protects the last enabled administrator, and keeps the entitlement.
+#[tokio::test]
+async fn user_revoke_scope_last_admin_refused() -> Result<(), TestError> {
+  let (_harness, context) = test_support::context().await?;
+  let email = test_support::unique_email("last-admin-revoke");
+  let scope_name = format!("admin:users:{}", uuid::Uuid::new_v4().simple());
+  crate::db::scope_repo::upsert(context.pool(), &scope_name, "last-admin scope").await?;
+  user::create(&context, &email, false, PASSWORD).await?;
+  user::grant_scope(&context, &email, &scope_name).await?;
+
+  match user::revoke_scope(&context, &email, &scope_name).await {
+    Err(CliError::Conflict(message)) => {
+      if message.contains(&email) || message.contains('@') {
+        return Err(TestError::Harness(format!(
+          "conflict error leaked the email: {message}"
+        )));
+      }
+    }
+    Err(other) => return Err(TestError::Harness(format!("unexpected error: {other:?}"))),
+    Ok(()) => {
+      return Err(TestError::Missing(
+        "revoking the last admin entitlement must be refused",
+      ));
+    }
+  }
+
+  let scopes = user::list_scopes(&context, &email).await?;
+  if scopes != vec![scope_name.clone()] {
+    return Err(TestError::Harness(format!(
+      "the refused entitlement must remain, got {scopes:?}"
+    )));
+  }
+  Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // `test(cli_secret_hygiene)` suite (T3-D1, red-first)
 // ---------------------------------------------------------------------------
@@ -2025,5 +2096,140 @@ async fn cli_client_set_access_token_format() -> Result<(), TestError> {
     parsed.is_err(),
     "an invalid --format value must be rejected"
   );
+  Ok(())
+}
+
+/// The catalog-scope guard refuses `scope disable`, `scope delete`, and a
+/// `config sync` disable that would leave zero protected administrators, and
+/// allows the same operations once another protected admin exists.
+#[tokio::test]
+async fn cli_scope_disable_last_admin_refused() -> Result<(), TestError> {
+  let (_harness, context) = test_support::context().await?;
+  let scope_name = format!("admin:users:{}", uuid::Uuid::new_v4().simple());
+  scope_repo::upsert(context.pool(), &scope_name, "last admin scope").await?;
+  let email = test_support::unique_email("scope-last-admin");
+  user::create(&context, &email, false, PASSWORD).await?;
+  user::grant_scope(&context, &email, &scope_name).await?;
+
+  match scope::run(
+    &context,
+    ScopeCommand::Disable {
+      name: scope_name.clone(),
+    },
+  )
+  .await
+  {
+    Err(CliError::Conflict(message)) => {
+      if message.contains(&email) || message.contains('@') {
+        return Err(TestError::Harness(format!(
+          "conflict error leaked the email: {message}"
+        )));
+      }
+    }
+    Err(other) => return Err(TestError::Harness(format!("unexpected error: {other:?}"))),
+    Ok(()) => return Err(TestError::Missing("scope disable must be refused")),
+  }
+  assert!(
+    scope_repo::get(context.pool(), &scope_name)
+      .await?
+      .ok_or(TestError::Missing("scope after refusal"))?
+      .enabled,
+    "refused disable keeps the scope enabled"
+  );
+
+  match scope::run(
+    &context,
+    ScopeCommand::Delete {
+      name: scope_name.clone(),
+    },
+  )
+  .await
+  {
+    Err(CliError::Conflict(_)) => {}
+    Err(other) => return Err(TestError::Harness(format!("unexpected error: {other:?}"))),
+    Ok(()) => return Err(TestError::Missing("scope delete must be refused")),
+  }
+  let file = SyncFile {
+    scopes: vec![ScopeEntry {
+      name: scope_name.clone(),
+      description: None,
+      enabled: false,
+    }],
+    ..SyncFile::default()
+  };
+  match super::sync::apply(&context, &file).await {
+    Err(CliError::Conflict(_)) => {}
+    Err(other) => return Err(TestError::Harness(format!("unexpected error: {other:?}"))),
+    Ok(_) => return Err(TestError::Missing("config sync disable must be refused")),
+  }
+  assert!(
+    scope_repo::get(context.pool(), &scope_name)
+      .await?
+      .ok_or(TestError::Missing("scope after sync refusal"))?
+      .enabled,
+    "refused config sync keeps the scope enabled"
+  );
+
+  let second_admin = test_support::unique_email("scope-last-admin-second");
+  user::create(&context, &second_admin, true, PASSWORD).await?;
+  scope::run(
+    &context,
+    ScopeCommand::Disable {
+      name: scope_name.clone(),
+    },
+  )
+  .await?;
+  assert!(
+    !scope_repo::get(context.pool(), &scope_name)
+      .await?
+      .ok_or(TestError::Missing("scope after allowed disable"))?
+      .enabled,
+    "a second protected admin allows the scope disable"
+  );
+  Ok(())
+}
+
+/// `admin bootstrap` refuses when an enabled `admin:users:*` entitlement
+/// protects the only administrator, even without `is_admin = true`.
+#[tokio::test]
+async fn admin_bootstrap_counts_protected_entitlement_admin() -> Result<(), TestError> {
+  let (_db, pool, config) = bootstrap_setup("redis://127.0.0.1:1").await?;
+  let email = test_support::unique_email("bootstrap-entitlement");
+  let password_hash = secret::hash_password(&config, PASSWORD)?;
+  user_repo::create_user(
+    &pool,
+    &config.keys,
+    &user_repo::NewUser {
+      email: email.clone(),
+      password_hash,
+      is_admin: false,
+      must_change_password: true,
+    },
+  )
+  .await?;
+  let scope_name = format!("admin:users:{}", uuid::Uuid::new_v4().simple());
+  scope_repo::upsert(&pool, &scope_name, "bootstrap entitlement").await?;
+  let record = user_repo::find_by_email(&pool, &config.keys, &email)
+    .await?
+    .ok_or(TestError::Missing("entitlement admin"))?;
+  user_scope_repo::entitle(&pool, record.id, &scope_name, None).await?;
+
+  let second = test_support::unique_email("bootstrap-entitlement-next");
+  let refused = admin::bootstrap(
+    &config,
+    &pool,
+    &second,
+    admin::BootstrapPassword::Provided(PASSWORD.to_owned().into()),
+    false,
+  )
+  .await;
+  assert!(
+    matches!(refused, Err(CliError::AlreadyExists(_))),
+    "bootstrap must refuse while a protected entitlement admin exists"
+  );
+  let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+    .fetch_one(&pool)
+    .await?;
+  assert_eq!(users, 1, "refused bootstrap creates no admin row");
   Ok(())
 }

@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO scopes (name, description, enabled, created_at, updated_at)\n       VALUES ($1, $2, $3, now(), now())\n       ON CONFLICT (name) DO UPDATE\n         SET description = EXCLUDED.description,\n             enabled = EXCLUDED.enabled,\n             updated_at = now()\n         WHERE scopes.description IS DISTINCT FROM EXCLUDED.description\n            OR scopes.enabled IS DISTINCT FROM EXCLUDED.enabled\n       RETURNING (xmax = 0) AS \"inserted!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "inserted!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "ef1299fefa56a0b680c26d1d7dac19fdcfa052869e815f6eb60c20357570b538"
+}

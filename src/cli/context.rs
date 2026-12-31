@@ -52,6 +52,10 @@ pub enum CliError {
   /// A unique record already exists.
   #[error("already exists: {0}")]
   AlreadyExists(String),
+  /// The operation would violate a safety invariant (for example the
+  /// last-enabled-administrator refusal).
+  #[error("conflict: {0}")]
+  Conflict(String),
   /// A repository operation failed (typed `AppError`; payload-free variants
   /// such as `DuplicateEmail` are matched explicitly by callers, never
   /// through this catch-all).

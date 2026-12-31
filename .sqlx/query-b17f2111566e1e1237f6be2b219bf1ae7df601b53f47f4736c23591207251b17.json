@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE users\n            SET totp_recovery_code_hashes = $2::text::jsonb\n          WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b17f2111566e1e1237f6be2b219bf1ae7df601b53f47f4736c23591207251b17"
+}

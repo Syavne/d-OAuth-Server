@@ -608,14 +608,14 @@ pub async fn seed_entitled_user(
   .await?;
   let secret = d_oauth::crypto::totp::generate_secret()
     .map_err(|error| fail(format!("totp secret: {error}")))?;
-  let blob = d_oauth::crypto::totp::encrypt_secret(&world.state.keys, &secret)
+  let blob = d_oauth::crypto::totp::encrypt_secret(&world.state.keys, secret.as_str())
     .map_err(|error| fail(format!("totp seal: {error}")))?;
   ensure(
     user_repo::set_totp_secret(&world.pool, created.id, &blob).await?,
     "totp enroll must update the user row",
   )?;
   user_scope_repo::entitle(&world.pool, created.id, scope, None).await?;
-  Ok((created.id, secret))
+  Ok((created.id, secret.to_string()))
 }
 
 /// Register a redirect URI in the catalog and attach it to a client.

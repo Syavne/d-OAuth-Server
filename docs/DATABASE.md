@@ -75,11 +75,20 @@ One row per resource owner.
 | `must_change_password` | `bool` | Default false; true for a bootstrapped admin. |
 | `password_changed_at` | `timestamptz` | Stamped on password change. |
 | `disabled` | `bool` | Default false. Introspection and refresh re-check this flag on every use via the subject account-status lookup: a disabled subject is inactive / `invalid_grant`, while an empty or unknown subject stays live; a datastore failure propagates and never reports active. |
-| `created_at`, `updated_at` | `timestamptz` | Audit timestamps. |
+| `tombstone` | `bool` | Default false; soft-removal marker (`migrations/1791676800_users_tombstone_version.sql`). A tombstoned user can never be re-enabled. |
+| `version` | `bigint` | Default 1; optimistic-concurrency version bumped by the `users_bump_version` trigger on every update. |
+| `created_at`, `updated_at` | `timestamptz` | Audit timestamps; `users_bump_version` owns `updated_at` on every `UPDATE`. |
 
 `ux_users_email_index` is a partial unique index on `email_index`
 (`WHERE email_index IS NOT NULL`); the legacy `ux_users_email UNIQUE (email)`
 constraint and the `email` column are dropped by the contract migration.
+
+`migrations/1791676800_users_tombstone_version.sql` adds `tombstone` and
+`version` and installs the `users_bump_version` `BEFORE UPDATE` trigger, which
+sets `NEW.version = OLD.version + 1` and `NEW.updated_at = now()`. It is the
+single bump site for every `users` UPDATE path (repository, CLI maintenance,
+and the admin service); the SQLx queries do not assign `updated_at` explicitly.
+The migration is forward-only, schema-only, and seeds zero rows.
 
 There are deliberately no failed-login or lockout columns. Those counters are
 security-ephemeral and live in Redis.
@@ -296,7 +305,14 @@ during a maintenance window with the app tier quiesced.
   scope referenced by `user_scopes` is disabled rather than deleted.
 - `user disable` purges the subject's Redis state before the
   `UPDATE users SET disabled` runs; a Redis failure aborts before the flag
-  flips.
+  flips. The shared admin service refuses removing the last enabled
+  administrator (disable, tombstone, `is_admin` demotion, `admin:users:*`
+  entitlement revocation, and disabling/deleting an `admin:users:*` catalog
+  scope) before any Redis purge or write, under
+  `pg_advisory_xact_lock(hashtext('d_oauth_admin_bootstrap'))`; the protected
+  set is enabled users with `is_admin = true` or an enabled `admin:users:*`
+  entitlement. A catalog scope removal is refused only when it would leave
+  zero protected administrators.
 
 ## Access hardening
 
@@ -427,6 +443,8 @@ SELECT version, success FROM _sqlx_migrations ORDER BY version;
   columns, their partial unique indexes, and the dropped `NOT NULL`s.
 - `migrations/1791590400_pii_contract.sql` for the locked preflight, the
   required `NOT NULL`s, and the legacy plaintext column/constraint/index drops.
+- `migrations/1791676800_users_tombstone_version.sql` for `users.tombstone`,
+  `users.version`, and the `users_bump_version` trigger.
 - `migrations/1791504000_resource_servers.sql` for `resource_servers` and
   `oauth_clients.access_token_format`.
 - `src/db/` for the repositories.

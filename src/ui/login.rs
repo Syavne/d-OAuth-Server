@@ -711,7 +711,7 @@ pub async fn provision_totp(
     return Err(AppError::invalid_request("the login session has expired"));
   };
   let secret = totp::generate_secret()?;
-  let blob = totp::encrypt_secret(deps.keys, &secret)?;
+  let blob = totp::encrypt_secret(deps.keys, secret.as_str())?;
   if !user_repo::set_totp_secret(deps.pool, user.id, &blob).await? {
     return Err(AppError::server_error());
   }
@@ -725,8 +725,8 @@ pub async fn provision_totp(
     return Err(AppError::server_error());
   }
   Ok(EnrollmentOffer {
-    secret: secret.clone(),
-    otpauth_uri: totp::otpauth_uri(&deps.config.issuer, &user.email, &secret),
+    secret: secret.to_string(),
+    otpauth_uri: totp::otpauth_uri(&deps.config.issuer, &user.email, secret.as_str()),
     recovery_codes: codes,
   })
 }

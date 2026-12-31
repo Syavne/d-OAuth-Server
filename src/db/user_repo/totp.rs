@@ -23,7 +23,7 @@ pub async fn set_totp_secret(
 ) -> Result<bool, AppError> {
   let result = sqlx::query!(
     r#"UPDATE users
-          SET totp_secret_enc = $2, totp_enabled = true, updated_at = now()
+          SET totp_secret_enc = $2, totp_enabled = true
         WHERE id = $1"#,
     user_id,
     secret_enc,
@@ -64,7 +64,7 @@ pub async fn totp_secret_blob(
 pub async fn clear_totp_secret(pool: &sqlx::PgPool, user_id: Uuid) -> Result<bool, AppError> {
   let result = sqlx::query!(
     r#"UPDATE users
-          SET totp_secret_enc = NULL, totp_enabled = false, updated_at = now()
+          SET totp_secret_enc = NULL, totp_enabled = false
         WHERE id = $1"#,
     user_id,
   )
@@ -85,7 +85,7 @@ pub async fn set_totp_enabled(
   enabled: bool,
 ) -> Result<bool, AppError> {
   let result = sqlx::query!(
-    r#"UPDATE users SET totp_enabled = $2, updated_at = now() WHERE id = $1"#,
+    r#"UPDATE users SET totp_enabled = $2 WHERE id = $1"#,
     user_id,
     enabled,
   )
@@ -108,7 +108,7 @@ pub async fn set_recovery_codes(
   let json = serde_json::to_string(hashes).map_err(AppError::internal)?;
   let result = sqlx::query!(
     r#"UPDATE users
-          SET totp_recovery_code_hashes = $2::text::jsonb, updated_at = now()
+          SET totp_recovery_code_hashes = $2::text::jsonb
         WHERE id = $1"#,
     user_id,
     json,
@@ -159,7 +159,7 @@ pub async fn consume_recovery_code(
     let json = serde_json::to_string(&remaining).map_err(AppError::internal)?;
     sqlx::query!(
       r#"UPDATE users
-            SET totp_recovery_code_hashes = $2::text::jsonb, updated_at = now()
+            SET totp_recovery_code_hashes = $2::text::jsonb
           WHERE id = $1"#,
       user_id,
       json,

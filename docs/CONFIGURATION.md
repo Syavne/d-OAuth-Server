@@ -309,7 +309,9 @@ passthrough (see [DEPLOYMENT.md](DEPLOYMENT.md#mtls-and-the-l7-constraint)).
 `scope_registry` is an optional declarative input applied only by `config sync`.
 It is never required to be non-empty. Each entry is `{name, description?,
 allowed_grants?, allowed_client_classes?}`. The name must match the RFC 6749
-scope-token grammar, may not be `openid`, and may not exceed 128 characters.
+scope-token grammar, may not be `openid`, and may not exceed 128 characters. A
+`config sync` entry that disables an `admin:users:*` scope is refused when it
+would leave zero protected administrators.
 
 `token_exchange_allowlist` entries are `{caller, subject, scopes[]}`; caller and
 subject may not be empty.

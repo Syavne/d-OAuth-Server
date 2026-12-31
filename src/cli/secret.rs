@@ -1,29 +1,32 @@
 //! Secret handling for the CLI: password hashing, token hashing, TOTP-secret
 //! encryption, and ES256 keygen.
 //!
-//! Nothing here ever logs or prints a secret. TOTP secrets use the same blob
-//! format as [`crate::crypto::totp`]: every production write emits the v3
-//! per-row-DEK envelope, then version-3 blobs wrap a random DEK under
-//! HKDF-SHA256 (`totp-kek-v1`) and seal the data with a fixed
-//! AAD that never names the kid, so `totp rewrap` can move a DEK to a new key
-//! without touching the ciphertext. Version-2 and legacy version-1
-//! (bare `SHA256(totp_key)`) blobs still decrypt. The two implementations are
-//! intentionally small duplicates: `crypto` cannot depend on `cli`. `keygen`
-//! emits an ES256 keypair for test fixtures and client-side DPoP keys only —
-//! never an AS signing key.
+//! Nothing here ever logs or prints a secret. Production TOTP enrollment and
+//! blob writes go through [`crate::admin::service`] and
+//! [`crate::crypto::totp`]; the TOTP blob helpers kept here are test-fixture
+//! compatibility code for the same v3 per-row-DEK envelope (HKDF-SHA256
+//! `totp-kek-v1`, fixed AAD that never names the kid) and the legacy v2/v1
+//! decrypt paths. `keygen` emits an ES256 keypair for test fixtures and
+//! client-side DPoP keys only — never an AS signing key.
 
 use base64::{
   Engine as _, engine::general_purpose::STANDARD, engine::general_purpose::URL_SAFE_NO_PAD,
 };
+#[cfg(test)]
+use ring::rand::SecureRandom as _;
+#[cfg(test)]
 use ring::{
   aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey},
   hkdf,
-  rand::{SecureRandom as _, SystemRandom},
+};
+use ring::{
+  rand::SystemRandom,
   signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _},
 };
 use secrecy::ExposeSecret as _;
 #[cfg(test)]
 use sha2::{Digest as _, Sha256};
+#[cfg(test)]
 use zeroize::Zeroizing;
 
 use super::context::CliError;
@@ -32,7 +35,8 @@ use crate::config::Config;
 /// Legacy v2 blob version (HKDF-SHA256); test-only fixture.
 #[cfg(test)]
 const TOTP_BLOB_VERSION: u8 = 2;
-/// Envelope blob version (per-row DEK): written by every production writer.
+/// Envelope blob version (per-row DEK): test-fixture compatibility only.
+#[cfg(test)]
 const TOTP_BLOB_V3: u8 = 3;
 /// Legacy blob version (bare-`SHA256(totp_key)` writes): decrypt-only.
 #[cfg(test)]
@@ -41,16 +45,21 @@ const TOTP_BLOB_V1: u8 = 1;
 #[cfg(test)]
 const HKDF_INFO: &[u8] = b"totp-gcm-v2";
 /// HKDF domain-separation label for the key-encryption key that wraps v3 DEKs.
+#[cfg(test)]
 const KEK_INFO: &[u8] = b"totp-kek-v1";
 /// AAD sealing the v3 data ciphertext: format tag plus version only. It must
 /// NOT name the wrapping key, so a DEK re-wrap changes the wrap without
 /// touching this ciphertext.
+#[cfg(test)]
 const DATA_AAD: &[u8] = b"totp-v3\x03";
 /// AES-GCM nonce length.
+#[cfg(test)]
 const NONCE_LEN: usize = 12;
 /// AES-256 key length.
+#[cfg(test)]
 const KEY_LEN: usize = 32;
 /// Wrapped-DEK length: a 32-byte DEK sealed under AES-256-GCM (16-byte tag).
+#[cfg(test)]
 const WRAPPED_DEK_LEN: usize = 32 + 16;
 
 /// A generated ES256 keypair, serialized for test fixtures / DPoP clients.
@@ -103,6 +112,7 @@ pub fn token_hash(config: &Config, token: &str) -> Result<String, CliError> {
 /// # Errors
 /// Returns [`CliError::Crypto`] when no TOTP key is configured or the AEAD
 /// fails.
+#[cfg(test)]
 pub fn encrypt_totp(config: &Config, plaintext: &str) -> Result<Vec<u8>, CliError> {
   encrypt_v3(config, plaintext)
 }
@@ -158,6 +168,7 @@ pub(crate) fn encrypt_v2(config: &Config, plaintext: &str) -> Result<Vec<u8>, Cl
 /// secret is sealed under the DEK. The data nonce is generated FIRST because
 /// the wrap AAD binds it: a wrapped DEK lifted from another row names the
 /// wrong nonce and fails to unwrap.
+#[cfg(test)]
 fn encrypt_v3(config: &Config, plaintext: &str) -> Result<Vec<u8>, CliError> {
   let (key_id, secret) = config
     .keys
@@ -207,6 +218,7 @@ fn encrypt_v3(config: &Config, plaintext: &str) -> Result<Vec<u8>, CliError> {
 
 /// Wrap AAD binding a wrapped DEK to its row: format tag, version, wrapping
 /// kid, and the data nonce the DEK was sealed for.
+#[cfg(test)]
 fn wrap_aad(kid: &[u8], data_nonce: &[u8; NONCE_LEN]) -> Vec<u8> {
   let mut aad = Vec::with_capacity(DATA_AAD.len() + 1 + kid.len() + NONCE_LEN);
   aad.extend_from_slice(DATA_AAD);
@@ -217,6 +229,7 @@ fn wrap_aad(kid: &[u8], data_nonce: &[u8; NONCE_LEN]) -> Vec<u8> {
 }
 
 /// Seal `in_out` in place under `key` and `aad`, appending the GCM tag.
+#[cfg(test)]
 fn seal_with_aad(
   key: &[u8],
   nonce_bytes: [u8; NONCE_LEN],
@@ -375,6 +388,7 @@ fn open_with_aad(
 ///
 /// # Errors
 /// Returns [`CliError::Crypto`] when the OS RNG fails.
+#[cfg(test)]
 pub fn generate_totp_secret() -> Result<Zeroizing<String>, CliError> {
   let mut bytes = Zeroizing::new([0u8; 20]);
   SystemRandom::new()
@@ -384,18 +398,6 @@ pub fn generate_totp_secret() -> Result<Zeroizing<String>, CliError> {
     base32::Alphabet::Rfc4648 { padding: false },
     &bytes[..],
   )))
-}
-
-/// Build an `otpauth://` enrollment URI for a generated TOTP secret.
-#[must_use]
-pub fn otpauth_uri(issuer: &str, account: &str, secret: &str) -> String {
-  format!(
-    "otpauth://totp/{}:{}?secret={}&issuer={}",
-    percent_encode(issuer),
-    percent_encode(account),
-    secret,
-    percent_encode(issuer)
-  )
 }
 
 /// Generate an ES256 keypair for test fixtures / client DPoP keys only.
@@ -440,6 +442,7 @@ fn derive_key(totp_key: &[u8]) -> Result<[u8; KEY_LEN], ring::error::Unspecified
 
 /// HKDF-SHA256 (RFC 5869, empty salt) under an explicit domain-separation
 /// label: `totp-gcm-v2` seals data directly, `totp-kek-v1` wraps v3 DEKs.
+#[cfg(test)]
 fn derive_labeled(totp_key: &[u8], info: &[u8]) -> Result<[u8; KEY_LEN], ring::error::Unspecified> {
   let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, &[]).extract(totp_key);
   let info_labels = [info];
@@ -457,8 +460,10 @@ fn derive_key_legacy(totp_key: &[u8]) -> [u8; KEY_LEN] {
   key
 }
 
+#[cfg(test)]
 struct HkdfAesKey;
 
+#[cfg(test)]
 impl hkdf::KeyType for HkdfAesKey {
   fn len(&self) -> usize {
     KEY_LEN
@@ -473,18 +478,5 @@ fn pem_encode(label: &str, der: &[u8]) -> String {
     out.push('\n');
   }
   out.push_str(&format!("-----END {label}-----\n"));
-  out
-}
-
-fn percent_encode(value: &str) -> String {
-  let mut out = String::with_capacity(value.len());
-  for byte in value.bytes() {
-    if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-      out.push(char::from(byte));
-    } else {
-      out.push('%');
-      out.push_str(&format!("{byte:02X}"));
-    }
-  }
   out
 }

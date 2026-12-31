@@ -18,6 +18,7 @@ enforced by `scripts/coverage_floors.json`):
 | Module     | Baseline | Hit / Found | Floor |
 |------------|----------|-------------|-------|
 | crypto     | 94.7%    | 1051/1110   | 93.0  |
+| admin      | 94.1%    | 319/339     | 93.0  |
 | jose       | 90.8%    | 1072/1180   | 89.0  |
 | protocol   | 92.5%    | 8149/8814   | 91.0  |
 | db         | 92.2%    | 1586/1720   | 91.0  |
@@ -31,8 +32,8 @@ enforced by `scripts/coverage_floors.json`):
 | routes     | 93.1%    | 1115/1197   | 92.0  |
 | tls        | 95.9%    | 47/49       | 94.0  |
 
-The `ui`, `config`, and `tls` modules carry per-module floors only and are
-excluded from the security aggregate.
+The `ui`, `config`, `tls`, and `admin` modules carry per-module floors only and
+are excluded from the security aggregate.
 
 Floors file: `scripts/coverage_floors.json`.
 
@@ -215,6 +216,7 @@ Final coverage (`scripts/check_coverage.py` exit 0):
 | Module     | Final    | Hit / Found | Floor |
 |------------|----------|-------------|-------|
 | crypto     | 95.6%    | 1066/1115   | 94.0  |
+| admin      | 94.1%    | 319/339     | 93.0  |
 | jose       | 92.6%    | 1106/1194   | 91.0  |
 | protocol   | 93.3%    | 8309/8906   | 92.0  |
 | db         | 91.7%    | 1602/1747   | 90.0  |

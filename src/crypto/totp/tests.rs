@@ -108,13 +108,13 @@ fn login_totp_secret_round_trip() -> Result<(), TotpError> {
   if secret.len() != 32 {
     return Err(TotpError::InvalidSecret);
   }
-  let blob = encrypt_secret(&ring, &secret)?;
+  let blob = encrypt_secret(&ring, secret.as_str())?;
   let back = decrypt_secret(&ring, &blob)?;
-  if back != secret {
+  if back != secret.as_str() {
     return Err(TotpError::Decrypt);
   }
   // The blob carries no plaintext.
-  if String::from_utf8_lossy(&blob).contains(&secret) {
+  if String::from_utf8_lossy(&blob).contains(secret.as_str()) {
     return Err(TotpError::Encrypt);
   }
   Ok(())
@@ -217,11 +217,11 @@ fn login_totp_replay_fingerprint_is_keyed_by_pepper() {
 #[test]
 fn login_totp_generated_code_verifies_in_window() -> Result<(), TotpError> {
   let secret = generate_secret()?;
-  let totp = build_totp(&secret)?;
+  let totp = build_totp(secret.as_str())?;
   let now = 1_747_000_000_u64;
   let counter = now / TOTP_STEP_SECS;
   let code = totp.generate(counter * TOTP_STEP_SECS).to_string();
-  if verify_window(&secret, &code, now)? != Some(counter) {
+  if verify_window(secret.as_str(), &code, now)? != Some(counter) {
     return Err(TotpError::InvalidSecret);
   }
   Ok(())

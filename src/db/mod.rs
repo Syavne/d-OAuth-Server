@@ -4,6 +4,7 @@
 //! `redirect_uris`, `client_redirect_uris`. No failed-login columns here
 //! (those counters are Redis-ephemeral).
 
+pub mod admin_repo;
 pub mod client_repo;
 pub mod redirect_repo;
 pub mod resource_repo;

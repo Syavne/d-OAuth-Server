@@ -1,8 +1,10 @@
 //! `scope` subcommands and the shared idempotent scope upsert.
 
-use sqlx::{PgPool, Row as _};
+use sqlx::Row as _;
 
 use super::context::{CliError, Context, audit};
+use super::user::service_deps;
+use crate::admin::service::{self, ScopeDeleteOutcome, ScopeUpsertOutcome};
 
 /// Outcome of an idempotent upsert.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,7 +25,7 @@ pub async fn run(context: &Context, command: super::ScopeCommand) -> Result<(), 
   match command {
     super::ScopeCommand::Create { name, description } => {
       validate(&name)?;
-      match upsert(context.pool(), &name, description.as_deref(), true).await? {
+      match upsert(context, &name, description.as_deref(), true).await? {
         Upsert::Created => println!("created scope {name}"),
         Upsert::Updated => println!("updated scope {name}"),
         Upsert::Unchanged => println!("scope {name} unchanged"),
@@ -57,17 +59,10 @@ async fn list(context: &Context) -> Result<(), CliError> {
   Ok(())
 }
 
-/// Enable or disable a scope.
+/// Enable or disable a scope under the shared last-admin guard.
 async fn set_enabled(context: &Context, name: &str, enabled: bool) -> Result<(), CliError> {
-  let affected = sqlx::query("UPDATE scopes SET enabled = $2, updated_at = now() WHERE name = $1")
-    .bind(name)
-    .bind(enabled)
-    .execute(context.pool())
-    .await?
-    .rows_affected();
-  if affected == 0 {
-    return Err(CliError::NotFound(format!("scope {name}")));
-  }
+  let deps = service_deps(context);
+  service::set_scope_enabled(&deps, name, enabled).await?;
   let operation = if enabled {
     "scope.enable"
   } else {
@@ -83,35 +78,17 @@ async fn set_enabled(context: &Context, name: &str, enabled: bool) -> Result<(),
 
 /// Delete a scope, or disable it when entitlements reference it.
 async fn delete(context: &Context, name: &str) -> Result<(), CliError> {
-  let referenced: bool =
-    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM user_scopes WHERE scope_name = $1)")
-      .bind(name)
-      .fetch_one(context.pool())
-      .await?;
-  if referenced {
-    let affected =
-      sqlx::query("UPDATE scopes SET enabled = false, updated_at = now() WHERE name = $1")
-        .bind(name)
-        .execute(context.pool())
-        .await?
-        .rows_affected();
-    if affected == 0 {
-      return Err(CliError::NotFound(format!("scope {name}")));
+  let deps = service_deps(context);
+  match service::delete_scope(&deps, name).await? {
+    ScopeDeleteOutcome::Disabled => {
+      audit("scope.disable", name);
+      println!("scope {name} is referenced; disabled instead of deleted");
     }
-    audit("scope.disable", name);
-    println!("scope {name} is referenced; disabled instead of deleted");
-    return Ok(());
+    ScopeDeleteOutcome::Deleted => {
+      audit("scope.delete", name);
+      println!("deleted scope {name}");
+    }
   }
-  let affected = sqlx::query("DELETE FROM scopes WHERE name = $1")
-    .bind(name)
-    .execute(context.pool())
-    .await?
-    .rows_affected();
-  if affected == 0 {
-    return Err(CliError::NotFound(format!("scope {name}")));
-  }
-  audit("scope.delete", name);
-  println!("deleted scope {name}");
   Ok(())
 }
 
@@ -129,33 +106,19 @@ pub fn validate(name: &str) -> Result<(), CliError> {
 /// identical run is a true no-op.
 ///
 /// # Errors
-/// Returns [`CliError::Database`] on failure.
+/// Returns a [`CliError`] on validation, guard refusal, or database failure.
 pub async fn upsert(
-  pool: &PgPool,
+  context: &Context,
   name: &str,
   description: Option<&str>,
   enabled: bool,
 ) -> Result<Upsert, CliError> {
-  let description = description.unwrap_or_default();
-  let row = sqlx::query(
-    "INSERT INTO scopes (name, description, enabled, created_at, updated_at)
-     VALUES ($1, $2, $3, now(), now())
-     ON CONFLICT (name) DO UPDATE
-       SET description = EXCLUDED.description,
-           enabled = EXCLUDED.enabled,
-           updated_at = now()
-       WHERE scopes.description IS DISTINCT FROM EXCLUDED.description
-          OR scopes.enabled IS DISTINCT FROM EXCLUDED.enabled
-     RETURNING (xmax = 0) AS inserted",
-  )
-  .bind(name)
-  .bind(description)
-  .bind(enabled)
-  .fetch_optional(pool)
-  .await?;
-  Ok(match row {
-    Some(row) if row.try_get::<bool, _>("inserted").unwrap_or(false) => Upsert::Created,
-    Some(_) => Upsert::Updated,
-    None => Upsert::Unchanged,
+  let deps = service_deps(context);
+  let outcome =
+    service::upsert_scope(&deps, name, description.unwrap_or_default(), enabled).await?;
+  Ok(match outcome {
+    ScopeUpsertOutcome::Created => Upsert::Created,
+    ScopeUpsertOutcome::Updated => Upsert::Updated,
+    ScopeUpsertOutcome::Unchanged => Upsert::Unchanged,
   })
 }

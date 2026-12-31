@@ -405,7 +405,9 @@ async fn migration_users_totp_is_ciphertext_and_no_lockout_columns() -> TestResu
     "totp_enabled",
     "totp_recovery_code_hashes",
     "totp_secret_enc",
+    "tombstone",
     "updated_at",
+    "version",
   ]
   .into_iter()
   .collect();

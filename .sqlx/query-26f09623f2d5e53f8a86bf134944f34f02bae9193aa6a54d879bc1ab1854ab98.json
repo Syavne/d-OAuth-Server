@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COUNT(*) AS \"count!\"\n         FROM users u\n        WHERE NOT u.disabled\n          AND u.id <> $1\n          AND (\n            u.is_admin\n            OR EXISTS (\n              SELECT 1 FROM user_scopes us\n                JOIN scopes s ON s.name = us.scope_name\n               WHERE us.user_id = u.id\n                 AND s.enabled\n                 AND us.scope_name LIKE 'admin:users:%'\n            )\n          )",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "26f09623f2d5e53f8a86bf134944f34f02bae9193aa6a54d879bc1ab1854ab98"
+}

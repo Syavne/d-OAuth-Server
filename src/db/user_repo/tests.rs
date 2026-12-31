@@ -12,8 +12,8 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::{
-  NewUser, SubjectAccountStatus, create_user, disable_user, find_by_email, subject_account_status,
-  verify_password,
+  NewUser, SubjectAccountStatus, create_user, disable_user, find_by_email, find_by_id,
+  subject_account_status, verify_password,
 };
 use crate::crypto::field::blind_index_active;
 use crate::crypto::secret::{Argon2Params, hash_secret};
@@ -139,5 +139,83 @@ async fn user_repo_subject_status_unknown_is_unmapped() -> Result<(), TestError>
   assert_eq!(status, SubjectAccountStatus::Unmapped);
   let status = subject_account_status(&pool, &keys, "ghost@example.test").await?;
   assert_eq!(status, SubjectAccountStatus::Unmapped);
+  Ok(())
+}
+
+/// `create_user` reads the migration defaults (`version = 1`,
+/// `tombstone = false`), every update bumps `version` via the trigger and
+/// advances `updated_at`, and `find_by_id` round-trips both new fields with
+/// the same encrypted-email decoding as `find_by_email`.
+#[tokio::test]
+async fn user_repo_record_version_and_tombstone_round_trip() -> Result<(), TestError> {
+  let (_db, pool) = migrated_pool().await?;
+  let keys = test_keys()?;
+  let email = "version-tombstone@example.test";
+  let created = create_user(
+    &pool,
+    &keys,
+    &NewUser {
+      email: email.to_owned(),
+      password_hash: hash_secret("correct-horse-01", &Argon2Params::new(8, 1, 1, 32)?)?,
+      is_admin: false,
+      must_change_password: false,
+    },
+  )
+  .await?;
+  assert!(!created.tombstone, "a new user starts tombstone = false");
+  assert_eq!(created.version, 1, "a new user starts at version 1");
+
+  let created_updated_at: time::OffsetDateTime =
+    sqlx::query_scalar("SELECT updated_at FROM users WHERE id = $1")
+      .bind(created.id)
+      .fetch_one(&pool)
+      .await?;
+
+  tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+  assert!(disable_user(&pool, created.id).await?);
+  let found = find_by_id(&pool, &keys, created.id)
+    .await?
+    .ok_or("find_by_id must round-trip the created user")?;
+  assert_eq!(found.id, created.id);
+  assert_eq!(found.email, email);
+  assert!(found.disabled, "disable_user sets disabled");
+  assert!(!found.tombstone, "disable_user does not tombstone");
+  assert_eq!(found.version, 2, "disable_user bumps version");
+  let updated_at: time::OffsetDateTime =
+    sqlx::query_scalar("SELECT updated_at FROM users WHERE id = $1")
+      .bind(created.id)
+      .fetch_one(&pool)
+      .await?;
+  assert!(
+    updated_at > created_updated_at,
+    "an update must advance updated_at through the trigger"
+  );
+
+  tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+  sqlx::query("UPDATE users SET is_admin = true WHERE id = $1")
+    .bind(created.id)
+    .execute(&pool)
+    .await?;
+  let found = find_by_email(&pool, &keys, email)
+    .await?
+    .ok_or("find_by_email must round-trip the updated user")?;
+  assert!(found.is_admin);
+  assert_eq!(found.version, 3, "is_admin update bumps version");
+
+  tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+  sqlx::query("UPDATE users SET tombstone = true WHERE id = $1")
+    .bind(created.id)
+    .execute(&pool)
+    .await?;
+  let found = find_by_id(&pool, &keys, created.id)
+    .await?
+    .ok_or("find_by_id must return the tombstoned user")?;
+  assert!(found.tombstone, "find_by_id round-trips tombstone");
+  assert_eq!(found.version, 4, "raw update bumps version");
+
+  assert!(
+    find_by_id(&pool, &keys, Uuid::new_v4()).await?.is_none(),
+    "find_by_id returns None for an unknown id"
+  );
   Ok(())
 }

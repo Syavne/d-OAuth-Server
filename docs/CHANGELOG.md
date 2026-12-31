@@ -10,6 +10,24 @@ While the version stays below `1.0.0`, a minor bump may carry a breaking change.
 
 ### Added
 
+- Shared user-mutation service `src/admin/service.rs` (`create_user`,
+  `enroll_totp`, `find_user_by_email`, `find_user_by_id`, `grant_entitlement`,
+  `revoke_entitlement`, `disable_user`, `tombstone_user`, `enable_user`,
+  `set_admin`, `revoke_sessions`, `unlock_account`, plus guarded scope ops
+  `set_scope_enabled`, `delete_scope`, `upsert_scope`) with a payload-free
+  `ServiceError`; `create_user` rejects empty email/password (`InvalidInput`);
+  `src/cli/user.rs` routes through it and `admin bootstrap` reuses its
+  `generate_password` helper.
+- `migrations/1791676800_users_tombstone_version.sql`: `users.tombstone`,
+  `users.version`, and the `users_bump_version` `BEFORE UPDATE` trigger that
+  bumps the version and stamps `updated_at`.
+- Last-enabled-administrator guard shared by `user disable`,
+  `service::tombstone_user`, `admin:users:*` entitlement revocation,
+  `service::set_admin` demotion, and catalog `scope disable` / `scope delete`
+  / `config sync` when the mutation would leave zero protected admins,
+  serialized on `pg_advisory_xact_lock(hashtext('d_oauth_admin_bootstrap'))`
+  and refused before any Redis purge; `admin bootstrap` and its audited admin
+  count use the same protected-set definition.
 - Pre-contract database fixture (`tests/common/mod.rs`) and the
   `tests/migration_pii_contract.rs` refusal/final-schema suite exercise the
   contract migration against the exact release-N schema.

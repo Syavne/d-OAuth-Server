@@ -6,7 +6,9 @@
 //! SHA-1, 6 digits, with the validator accepting one step of look-ahead and
 //! look-behind.
 //!
-//! The encrypted-secret blob layout mirrors `cli::secret`. Fresh writes use
+//! The encrypted-secret blob layout is implemented here; `cli::secret` keeps
+//! only test-fixture copies of the same envelope plus legacy decrypt helpers.
+//! Fresh writes use
 //! the v3 envelope (`version(3) || kid_len(1) || kid || wrap_nonce(12) ||
 //! wrapped_dek(32+16) || data_nonce(12) || ciphertext+tag`): a random 32-byte
 //! DEK per row, wrapped under HKDF-SHA256(`totp_key`, info `totp-kek-v1`).
@@ -130,15 +132,21 @@ pub enum Claim {
 
 /// Generate a fresh 160-bit secret, base32 (RFC 4648, no padding).
 ///
+/// The random bytes and the encoded secret are held in [`Zeroizing`] so they
+/// are wiped on drop.
+///
 /// # Errors
 ///
 /// Returns [`TotpError::UnavailableRandomness`] when the OS RNG fails.
-pub fn generate_secret() -> Result<String, TotpError> {
-  let mut bytes = [0u8; 20];
+pub fn generate_secret() -> Result<Zeroizing<String>, TotpError> {
+  let mut bytes = Zeroizing::new([0u8; 20]);
   SysRng
-    .try_fill_bytes(&mut bytes)
+    .try_fill_bytes(&mut bytes[..])
     .map_err(|_| TotpError::UnavailableRandomness)?;
-  Ok(base32::encode(Alphabet::Rfc4648 { padding: false }, &bytes))
+  Ok(Zeroizing::new(base32::encode(
+    Alphabet::Rfc4648 { padding: false },
+    &bytes[..],
+  )))
 }
 
 /// Generate one-time recovery codes (each 80-bit, base32, no padding).
@@ -710,7 +718,7 @@ fn open_with_aad(
   Ok(plaintext.to_vec())
 }
 
-/// Build an `otpauth://` enrollment URI (same shape as `cli::secret`).
+/// Build an `otpauth://` enrollment URI.
 #[must_use]
 pub fn otpauth_uri(issuer: &str, account: &str, secret_b32: &str) -> String {
   format!(

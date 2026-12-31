@@ -63,13 +63,16 @@ d-oauth-server user scopes --email <email>
   terminal; a redirected stdout (pipe, file, or job log) refuses unless
   `--show-secret` is passed to acknowledge the disclosure. Register the secret
   in an authenticator now.
-- `disable` first purges all of the user's Redis ephemeral state (login
-  sessions and their `:meta` sidecars, access/refresh tokens and their grants,
-  authorization codes, device records with their `:cnf`/`:poll` sidecars and
-  `user_code` mappings, and the lockout counters (account plus per-IP)), then flips the Postgres
-  `disabled` flag. If Redis is unavailable the command fails and the user
-  stays enabled (fail closed). Disabling alone does not touch PAR records,
-  replay markers, or rate-limit counters, which carry no subject.
+- `disable` checks the last-admin guard before purging all of the user's
+  Redis ephemeral state (login sessions and their `:meta` sidecars,
+  access/refresh tokens and their grants, authorization codes, device records
+  with their `:cnf`/`:poll` sidecars and `user_code` mappings, and the lockout
+  counters (account plus per-IP)), then flips the Postgres `disabled` flag. If
+  Redis is unavailable the command fails and the user stays enabled (fail
+  closed). Disabling alone does not touch PAR records, replay markers, or
+  rate-limit counters, which carry no subject. Disabling the last enabled
+  administrator is refused (`Conflict`) before any purge; recover by creating
+  another `--admin` user or run `admin bootstrap --force` (audited).
 - `unlock` clears the user's login lockout counters (the per-account counter
   and every per-IP composite bucket) without touching the account. The user
   must exist; a Redis outage fails closed and clears nothing. Unknown-label
@@ -78,7 +81,10 @@ d-oauth-server user scopes --email <email>
   buckets on other nodes may survive; re-run against each node or wait out
   the window.
 - `grant-scope` requires the scope to exist in the catalog.
-- `revoke-scope` is idempotent.
+- `revoke-scope` is idempotent. Revoking an `admin:users:*` entitlement that
+  would leave no enabled administrator (`is_admin` or another enabled
+  `admin:users:*` scope) is refused (`Conflict`) under the shared guard lock;
+  create another protected admin or run `admin bootstrap --force` first.
 
 ### Scopes
 
@@ -93,7 +99,11 @@ d-oauth-server scope delete <name>
 `create` upserts: it creates a scope, updates its description, or re-enables a
 disabled one. `delete`
 deletes a scope that nothing references, and disables it when `user_scopes`
-references it, so entitlements are not silently destroyed. The enabled scope
+references it, so entitlements are not silently destroyed. Disabling or
+deleting an `admin:users:*` scope (including a `config sync` entry with
+`enabled: false`) that would leave no enabled administrator (`is_admin` or
+another enabled `admin:users:*` scope) is refused (`Conflict`) under the shared
+guard lock; enabling is never refused. The enabled scope
 catalog is what `GET /.well-known/oauth-authorization-server` (discovery document) advertises as `scopes_supported`.
 
 ### Redirect URIs and client attachments
