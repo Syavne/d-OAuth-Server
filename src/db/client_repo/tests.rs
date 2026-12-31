@@ -269,6 +269,27 @@ async fn client_repo_verify_secret() -> Result<(), TestError> {
   );
   // A lost-race rotation on an inactive row changes nothing.
   assert!(!rotate_secret_hash(&pool, "client-secret", &hashed("late")?, None).await?);
+
+  // A concurrent auth-method switch to a non-secret method refuses the hash.
+  let switched = confidential("client-switched");
+  insert(&pool, &keys, &switched).await?;
+  sqlx::query(
+    "UPDATE oauth_clients SET token_endpoint_auth_method = 'private_key_jwt' \
+     WHERE client_id = $1",
+  )
+  .bind("client-switched")
+  .execute(&pool)
+  .await?;
+  assert!(!rotate_secret_hash(&pool, "client-switched", &hashed("late")?, None).await?);
+  let stored_hash: Option<String> =
+    sqlx::query_scalar("SELECT client_secret_hash FROM oauth_clients WHERE client_id = $1")
+      .bind("client-switched")
+      .fetch_one(&pool)
+      .await?;
+  assert!(
+    stored_hash.is_none(),
+    "a non-secret client must not get a hash"
+  );
   Ok(())
 }
 

@@ -246,7 +246,7 @@ pub async fn rotate_secret(
   let rotated = client_repo::rotate_secret_hash(context.pool(), client_id, &hash, None).await?;
   if !rotated {
     return Err(CliError::Conflict(format!(
-      "client {client_id} is no longer active"
+      "client {client_id} is no longer active or no longer uses a client secret"
     )));
   }
   audit("client.rotate_secret", client_id);

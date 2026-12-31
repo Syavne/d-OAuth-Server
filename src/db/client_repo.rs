@@ -522,8 +522,11 @@ pub async fn deactivate(pool: &PgPool, client_id: &str) -> Result<bool, sqlx::Er
   Ok(result.rows_affected() > 0)
 }
 
-/// Replace an active client's secret hash (and optional expiry).
+/// Replace an active secret-authenticating client's secret hash (and optional
+/// expiry).
 ///
+/// The predicate also constrains `token_endpoint_auth_method`, so a concurrent
+/// method change away from secret authentication cannot receive a stale hash.
 /// Returns `true` if a live row changed.
 ///
 /// # Errors
@@ -538,7 +541,8 @@ pub async fn rotate_secret_hash(
   let result = sqlx::query!(
     "UPDATE oauth_clients SET client_secret_hash = $2, client_secret_expires_at = $3, \
        updated_at = now() \
-     WHERE client_id = $1 AND active = true",
+     WHERE client_id = $1 AND active = true \
+       AND token_endpoint_auth_method IN ('client_secret_basic', 'client_secret_post')",
     client_id,
     new_hash,
     expires_at,

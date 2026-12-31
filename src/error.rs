@@ -509,7 +509,8 @@ impl From<sqlx::Error> for AppError {
   /// (pool timeout/close, transport I/O, and an outage SQLSTATE such as a
   /// server shutdown mid-query) render `503 temporarily_unavailable` (fail
   /// closed, matching the Redis mapping); a unique violation on the
-  /// user-email constraints renders the payload-free [`AppError::DuplicateEmail`];
+  /// user-email blind-index constraint (`ux_users_email_index`) renders the
+  /// payload-free [`AppError::DuplicateEmail`];
   /// a unique violation on any client mTLS blind-index constraint renders
   /// the payload-free [`AppError::DuplicateClientIdentity`]; a unique
   /// violation on `ux_oauth_clients_client_id` renders the payload-free

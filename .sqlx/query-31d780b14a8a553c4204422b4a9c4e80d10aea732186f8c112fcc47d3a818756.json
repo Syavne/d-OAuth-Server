@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE oauth_clients SET client_secret_hash = $2, client_secret_expires_at = $3, updated_at = now() WHERE client_id = $1 AND active = true AND token_endpoint_auth_method IN ('client_secret_basic', 'client_secret_post')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "31d780b14a8a553c4204422b4a9c4e80d10aea732186f8c112fcc47d3a818756"
+}
