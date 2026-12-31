@@ -91,7 +91,7 @@ enforced (`C-16`, `C-17`); CIMD `-03` remains a gated option.
 | ID | Feature | Spec | Status | Gate (key=default) | Evidence | Tests | Open |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | C-01 | Authorization-code grant | -18 §4.1 | enforced | per-client grant registration | `token/dispatch/grants.rs::dispatch_grant`, `authorize.rs` | `e2e_flow`, `e2e_grants`, `authorization_code` | — |
-| C-02 | Client-credentials grant | -18 §4.2 | enforced | confidential clients only; issues no refresh token | `token/grants/client_credentials.rs`, `dispatch/grants.rs` | `client_credentials`, `e2e_mtls_grant` | — |
+| C-02 | Client-credentials grant | -18 §4.2 | enforced | confidential clients only; issues no refresh token; operator CLI `client create` may provision the grant while DCR/CIMD cannot | `token/grants/client_credentials.rs`, `dispatch/grants.rs`, `src/cli/client.rs::create` | `client_credentials`, `e2e_mtls_grant` | — |
 | C-03 | Refresh-token grant | -18 §4.3, §3.2.3 | enforced | per-client grant registration | `token/grants/refresh_token.rs::refresh`, `token/grants/authorization_code.rs::redeem_code` | `refresh_token`, `e2e_grants` | — |
 | C-04 | Extension grant: device code | -18 §4.4, RFC 8628 | enforced | per-client grant registration | `device.rs`, `token/grants/device_code.rs` | `e2e_device`, `device_code` | — |
 | C-05 | Extension grant: token exchange | -18 §4.4, RFC 8693 | gated | `allow_token_exchange=false` → `invalid_grant` | `token/grants/token_exchange.rs`, `token_exchange_allowlist` | `e2e_token_exchange`, `token_exchange` | — |

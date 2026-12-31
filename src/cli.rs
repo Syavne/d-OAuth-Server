@@ -26,6 +26,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand, ValueEnum};
 
 mod admin;
+mod client;
 mod context;
 mod ops;
 mod pii;
@@ -41,6 +42,8 @@ mod user;
 mod test_support;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_client;
 
 pub use context::CliError;
 
@@ -294,6 +297,56 @@ pub enum RedirectUriCommand {
 /// `client` subcommands.
 #[derive(Debug, Subcommand)]
 pub enum ClientCommand {
+  /// Create a client; a generated secret is printed once for secret-based auth.
+  Create {
+    /// OAuth client identifier (non-empty, at most 128 bytes, no whitespace).
+    #[arg(long)]
+    client_id: String,
+    /// Human-readable client name (non-empty, at most 256 bytes).
+    #[arg(long)]
+    name: String,
+    /// Space-separated scope tokens; every token must be enabled in the catalog.
+    #[arg(long)]
+    scope: Option<String>,
+    /// Comma-separated grant types.
+    #[arg(long, default_value = "authorization_code,refresh_token")]
+    grant_types: String,
+    /// Token-endpoint authentication method.
+    #[arg(
+      long,
+      default_value = "client_secret_basic",
+      value_parser = ["client_secret_basic", "client_secret_post", "none"]
+    )]
+    token_endpoint_auth_method: String,
+    /// Sender-constrain the client to DPoP-bound tokens (required for secret-based auth).
+    #[arg(long)]
+    dpop_bound: bool,
+    /// Access-token format: `opaque` (default) or `jwt`.
+    #[arg(long, default_value = "opaque", value_parser = ["opaque", "jwt"])]
+    access_token_format: String,
+    /// Print the generated secret even when stdout is not a TTY. Without this
+    /// flag the secret prints only to an interactive terminal, so it can
+    /// never leak into job logs or pipes by accident.
+    #[arg(long)]
+    show_secret: bool,
+  },
+  /// Rotate a confidential client's secret; the new secret prints once.
+  RotateSecret {
+    /// OAuth client identifier.
+    #[arg(long)]
+    client_id: String,
+    /// Print the generated secret even when stdout is not a TTY. Without this
+    /// flag the secret prints only to an interactive terminal, so it can
+    /// never leak into job logs or pipes by accident.
+    #[arg(long)]
+    show_secret: bool,
+  },
+  /// Deactivate a client and revoke its tokens.
+  Deactivate {
+    /// OAuth client identifier.
+    #[arg(long)]
+    client_id: String,
+  },
   /// Attach a catalog redirect URI to a client.
   AttachRedirectUri {
     /// OAuth client identifier.
@@ -496,7 +549,7 @@ pub async fn run(cli: Cli) -> Result<i32, CliError> {
     }
     Command::Client { command } => {
       let context = context::Context::from_env().await?;
-      redirect::run_client(&context, command).await?;
+      client::run(&context, command).await?;
       Ok(0)
     }
     Command::Config { command } => match command {

@@ -1,5 +1,5 @@
-//! Guards that the PII/TOTP migration commands documented in
-//! `docs/OPERATIONS.md` match the real CLI.
+//! Guards that the CLI commands documented in `docs/OPERATIONS.md` match the
+//! real CLI.
 //!
 //! The docs are part of the change, so a flag added to (or removed from) these
 //! commands without updating the runbook must fail here. The flags are parsed
@@ -12,8 +12,15 @@ use std::{collections::BTreeSet, path::PathBuf, process::Command};
 /// Test body result (no `unwrap`/`expect` under the deny lints).
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-/// The migration commands, as the CLI path segments that select them.
-const COMMANDS: &[&[&str]] = &[&["pii", "verify"], &["pii", "rotate"], &["totp", "rewrap"]];
+/// The documented commands, as the CLI path segments that select them.
+const COMMANDS: &[&[&str]] = &[
+  &["pii", "verify"],
+  &["pii", "rotate"],
+  &["totp", "rewrap"],
+  &["client", "create"],
+  &["client", "rotate-secret"],
+  &["client", "deactivate"],
+];
 
 /// The real binary Cargo builds for the integration test target.
 fn binary() -> PathBuf {

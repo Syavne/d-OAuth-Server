@@ -481,7 +481,7 @@ async fn validate_metadata(
 
 /// Check the requested scope string against the enabled catalog: every token
 /// must be an enabled scope.
-async fn validate_scope(pool: &PgPool, scope: Option<&str>) -> Result<String, AppError> {
+pub(crate) async fn validate_scope(pool: &PgPool, scope: Option<&str>) -> Result<String, AppError> {
   let requested: Vec<&str> = scope.unwrap_or_default().split_whitespace().collect();
   if requested.is_empty() {
     return Ok(String::new());
@@ -697,7 +697,7 @@ async fn fetch_jwks_uri(uri: &str) -> Result<serde_json::Value, AppError> {
 
 /// Random 256-bit client secrets are hashed with Argon2id off the async
 /// worker; only the PHC string is stored.
-async fn hash_secret(config: &Config, secret: &str) -> Result<String, AppError> {
+pub(crate) async fn hash_secret(config: &Config, secret: &str) -> Result<String, AppError> {
   let params = secret_crypto::Argon2Params::new(
     config.argon2.memory_kib,
     config.argon2.iterations,

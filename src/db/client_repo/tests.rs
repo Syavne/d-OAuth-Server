@@ -267,6 +267,8 @@ async fn client_repo_verify_secret() -> Result<(), TestError> {
     verify_secret(&pool, "client-secret", "rotated").await?,
     None
   );
+  // A lost-race rotation on an inactive row changes nothing.
+  assert!(!rotate_secret_hash(&pool, "client-secret", &hashed("late")?, None).await?);
   Ok(())
 }
 

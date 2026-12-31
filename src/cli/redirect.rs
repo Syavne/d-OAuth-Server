@@ -1,16 +1,16 @@
-//! `redirect-uri` and `client` subcommands plus the shared URI upsert.
+//! `redirect-uri` subcommands plus the shared URI upsert.
 
 use sqlx::Row as _;
 use uuid::Uuid;
 
 use super::{
-  ClientCommand, RedirectUriCommand,
+  RedirectUriCommand,
   context::{CliError, Context, audit},
   scope::Upsert,
 };
 use crate::{
   crypto::field::blind_index_candidates,
-  db::{NewRedirectUri, RedirectKind, UpsertOutcome, client_repo, redirect_repo},
+  db::{NewRedirectUri, RedirectKind, UpsertOutcome, redirect_repo},
 };
 
 /// Run a `redirect-uri` subcommand.
@@ -37,53 +37,6 @@ pub async fn run_uri(context: &Context, command: RedirectUriCommand) -> Result<(
     RedirectUriCommand::Disable { uri, kind } => set_enabled(context, &uri, &kind, false).await,
     RedirectUriCommand::Delete { uri, kind } => delete(context, &uri, &kind).await,
   }
-}
-
-/// Run a `client` subcommand.
-///
-/// # Errors
-/// Returns [`CliError`] for a missing client/URI or a database error.
-pub async fn run_client(context: &Context, command: ClientCommand) -> Result<(), CliError> {
-  match command {
-    ClientCommand::AttachRedirectUri {
-      client_id,
-      uri,
-      kind,
-    } => attach(context, &client_id, &uri, &kind).await,
-    ClientCommand::DetachRedirectUri {
-      client_id,
-      uri,
-      kind,
-    } => detach(context, &client_id, &uri, &kind).await,
-    ClientCommand::RedirectUris { client_id } => list_for_client(context, &client_id).await,
-    ClientCommand::SetAccessTokenFormat { client_id, format } => {
-      set_access_token_format(context, &client_id, &format).await
-    }
-  }
-}
-
-/// Set a client's access-token format (`opaque` or `jwt`).
-///
-/// This is the operator-only opt-in to JWT access tokens; dynamic registration
-/// can never set it. The format value is constrained by the CLI and the schema
-/// CHECK constraint.
-async fn set_access_token_format(
-  context: &Context,
-  client_id: &str,
-  format: &str,
-) -> Result<(), CliError> {
-  ensure_client_exists(context, client_id).await?;
-  let changed = client_repo::set_access_token_format(context.pool(), client_id, format).await?;
-  audit(
-    "client.set_access_token_format",
-    &format!("{client_id}:{format}"),
-  );
-  if changed {
-    println!("set access token format of {client_id} to {format}");
-  } else {
-    println!("client {client_id} already uses {format} access tokens");
-  }
-  Ok(())
 }
 
 async fn list(context: &Context) -> Result<(), CliError> {
@@ -143,37 +96,6 @@ async fn delete(context: &Context, uri: &str, kind: &str) -> Result<(), CliError
   }
   audit("redirect_uri.disable", uri);
   println!("redirect uri {uri} ({kind}) is attached; disabled instead of deleted");
-  Ok(())
-}
-
-async fn attach(context: &Context, client_id: &str, uri: &str, kind: &str) -> Result<(), CliError> {
-  ensure_client_exists(context, client_id).await?;
-  let redirect_id = find_redirect_id(context, uri, kind).await?;
-  redirect_repo::attach(context.pool(), client_id, redirect_id, None).await?;
-  audit("client.attach_redirect_uri", &format!("{client_id}:{uri}"));
-  println!("attached {uri} ({kind}) to {client_id}");
-  Ok(())
-}
-
-async fn detach(context: &Context, client_id: &str, uri: &str, kind: &str) -> Result<(), CliError> {
-  let redirect_id = find_redirect_id(context, uri, kind).await?;
-  redirect_repo::detach(context.pool(), client_id, redirect_id).await?;
-  audit("client.detach_redirect_uri", &format!("{client_id}:{uri}"));
-  println!("detached {uri} ({kind}) from {client_id}");
-  Ok(())
-}
-
-async fn list_for_client(context: &Context, client_id: &str) -> Result<(), CliError> {
-  ensure_client_exists(context, client_id).await?;
-  let uris =
-    redirect_repo::list_for_client(context.pool(), &context.config().keys, client_id).await?;
-  if uris.is_empty() {
-    println!("{client_id} has no attached redirect URIs");
-  } else {
-    for entry in uris {
-      println!("{}\t{}", entry.uri, entry.kind);
-    }
-  }
   Ok(())
 }
 
@@ -261,22 +183,5 @@ async fn find_existing(
       Ok(Some((id, encrypted)))
     }
     None => Ok(None),
-  }
-}
-
-/// Ensure an OAuth client exists.
-///
-/// # Errors
-/// Returns [`CliError::NotFound`] when the client is unknown.
-pub async fn ensure_client_exists(context: &Context, client_id: &str) -> Result<(), CliError> {
-  let exists: bool =
-    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM oauth_clients WHERE client_id = $1)")
-      .bind(client_id)
-      .fetch_one(context.pool())
-      .await?;
-  if exists {
-    Ok(())
-  } else {
-    Err(CliError::NotFound(format!("client {client_id}")))
   }
 }

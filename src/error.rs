@@ -206,6 +206,13 @@ pub enum AppError {
   /// ever reaches a log, a metric label, or an HTTP body through this variant.
   #[error("duplicate client identity")]
   DuplicateClientIdentity,
+  /// A client identifier collided (pre-check or `ux_oauth_clients_client_id`
+  /// 23505).
+  ///
+  /// Payload-free by construction (unit variant): no client identifier ever
+  /// reaches a log, a metric label, or an HTTP body through this variant.
+  #[error("duplicate client id")]
+  DuplicateClientId,
 }
 
 impl AppError {
@@ -366,7 +373,9 @@ impl AppError {
     match self {
       Self::OAuth { code, .. } => *code,
       Self::DuplicateEmail => OAuthErrorCode::InvalidRequest,
-      Self::DuplicateClientIdentity => OAuthErrorCode::InvalidClientMetadata,
+      Self::DuplicateClientIdentity | Self::DuplicateClientId => {
+        OAuthErrorCode::InvalidClientMetadata
+      }
       Self::PiiDecrypt => OAuthErrorCode::TemporarilyUnavailable,
       Self::Internal { .. } => OAuthErrorCode::ServerError,
     }
@@ -382,7 +391,7 @@ impl AppError {
       Self::DuplicateEmail => {
         status_for(OAuthErrorCode::InvalidRequest, ClientAuthMethod::NonBasic)
       }
-      Self::DuplicateClientIdentity => status_for(
+      Self::DuplicateClientIdentity | Self::DuplicateClientId => status_for(
         OAuthErrorCode::InvalidClientMetadata,
         ClientAuthMethod::NonBasic,
       ),
@@ -400,7 +409,9 @@ impl AppError {
     match self {
       Self::OAuth { description, .. } => description,
       Self::DuplicateEmail => "The email address is already in use.",
-      Self::DuplicateClientIdentity => OAuthErrorCode::InvalidClientMetadata.default_description(),
+      Self::DuplicateClientIdentity | Self::DuplicateClientId => {
+        OAuthErrorCode::InvalidClientMetadata.default_description()
+      }
       Self::PiiDecrypt => OAuthErrorCode::TemporarilyUnavailable.default_description(),
       Self::Internal { .. } => OAuthErrorCode::ServerError.default_description(),
     }
@@ -440,7 +451,7 @@ impl IntoResponse for AppError {
         Cow::Borrowed("The email address is already in use."),
         ClientAuthMethod::NonBasic,
       ),
-      Self::DuplicateClientIdentity => (
+      Self::DuplicateClientIdentity | Self::DuplicateClientId => (
         OAuthErrorCode::InvalidClientMetadata,
         Cow::Borrowed(OAuthErrorCode::InvalidClientMetadata.default_description()),
         ClientAuthMethod::NonBasic,
@@ -500,8 +511,9 @@ impl From<sqlx::Error> for AppError {
   /// closed, matching the Redis mapping); a unique violation on the
   /// user-email constraints renders the payload-free [`AppError::DuplicateEmail`];
   /// a unique violation on any client mTLS blind-index constraint renders
-  /// the payload-free [`AppError::DuplicateClientIdentity`]; every other
-  /// genuine query or
+  /// the payload-free [`AppError::DuplicateClientIdentity`]; a unique
+  /// violation on `ux_oauth_clients_client_id` renders the payload-free
+  /// [`AppError::DuplicateClientId`]; every other genuine query or
   /// logic failure stays a masked `server_error` that never leaks database text.
   fn from(source: sqlx::Error) -> Self {
     match source {
@@ -526,6 +538,12 @@ impl From<sqlx::Error> for AppError {
           ) =>
       {
         Self::DuplicateClientIdentity
+      }
+      sqlx::Error::Database(db)
+        if db.code().as_deref() == Some("23505")
+          && matches!(db.constraint(), Some("ux_oauth_clients_client_id")) =>
+      {
+        Self::DuplicateClientId
       }
       other => Self::internal(other),
     }

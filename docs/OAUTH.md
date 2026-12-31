@@ -133,9 +133,10 @@ set; with it off, `http://localhost` is not loopback and is rejected.
 Anything else is `invalid_redirect_uri`.
 
 A dynamically registered client always stores `opaque` access tokens. JWT
-access tokens are an operator-only opt-in (`client set-access-token-format`),
-so a `POST /register` body carrying `access_token_format` is rejected with
-`invalid_client_metadata` rather than silently ignored.
+access tokens are an operator-only opt-in (`client set-access-token-format` or
+`client create --access-token-format jwt`), so a `POST /register` body carrying
+`access_token_format` is rejected with `invalid_client_metadata` rather than
+silently ignored.
 
 ### Client ID metadata documents (CIMD)
 
@@ -288,8 +289,10 @@ The advertised set is `authorization_code`, `refresh_token`,
 `urn:ietf:params:oauth:grant-type:device_code`, plus
 `urn:ietf:params:oauth:grant-type:token-exchange` only while
 `allow_token_exchange` is enabled (default off). DCR may register only
-`authorization_code`, `refresh_token`, and `device_code`; `client_credentials`
-is never registered for a dynamically created client.
+`authorization_code`, `refresh_token`, and
+`urn:ietf:params:oauth:grant-type:device_code`; CIMD may register only
+`authorization_code` and `refresh_token`. The operator CLI (`client create`)
+may also provision `client_credentials`; DCR and CIMD cannot register it.
 
 ### authorization_code
 
@@ -693,9 +696,10 @@ Reference: RFC 9068 §2.1, §2.2, §4; RFC 7517 §5; RFC 8707 §2.
 JWT access tokens are opt-in twice. The deployment switch
 `jwt_access_tokens_enabled` (default off) must be on, and the individual client
 must carry `access_token_format = jwt`, set by the operator with
-`client set-access-token-format --client-id <id> --format opaque|jwt`. Dynamic
-registration always stores `opaque`, so a client can never opt itself in. A
-`jwt` client whose deployment switch is off fails closed with `503`
+`client set-access-token-format --client-id <id> --format opaque|jwt` or at
+creation with `client create --access-token-format jwt`. Dynamic registration
+always stores `opaque`, so a client can never opt itself in. A `jwt` client
+whose deployment switch is off fails closed with `503`
 `temporarily_unavailable` rather than falling back to an opaque token.
 
 Only the access token changes shape. The refresh token, the grant chain, and

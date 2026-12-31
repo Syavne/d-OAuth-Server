@@ -22,15 +22,15 @@
 #[path = "e2e/harness.rs"]
 mod harness;
 
-use std::path::PathBuf;
+#[path = "e2e/cli_support.rs"]
+mod cli_support;
 
+use cli_support::{server_binary, write_cli_config};
 use d_oauth::{
-  config::RedisTopology,
   protocol::token::{ClientKind, MintRequest, SenderProof, TokenFormat},
   state::RedisConn,
 };
 use harness::{TestError, World, ensure, fail, open_rate_limit, seed_entitled_user, seed_scope};
-use secrecy::ExposeSecret as _;
 
 /// Seeded account email (canonical form the CLI resolves).
 const EMAIL: &str = "cli-disable@example.test";
@@ -40,126 +40,6 @@ const PASSWORD: &str = "correct-horse-28-cli-disable";
 const SCOPE: &str = "cli:disable:read";
 /// Fixture client id the token pair is minted for.
 const CLIENT_ID: &str = "cli-disable-client";
-
-/// Locate the compiled server binary (cargo sets one of these spellings for
-/// integration targets; otherwise resolve next to the test executable).
-fn server_binary() -> Result<PathBuf, TestError> {
-  for var in [
-    "CARGO_BIN_EXE_d-oauth-server",
-    "CARGO_BIN_EXE_d_oauth_server",
-  ] {
-    if let Ok(path) = std::env::var(var) {
-      return Ok(PathBuf::from(path));
-    }
-  }
-  let mut path = std::env::current_exe()?;
-  if !path.pop() {
-    return Err(fail("test executable has no parent"));
-  }
-  if path.ends_with("deps") && !path.pop() {
-    return Err(fail("cannot leave deps dir"));
-  }
-  path.push("d-oauth-server");
-  Ok(path)
-}
-
-/// Temp directory holding the generated config; removed on drop so the
-/// secret-bearing file never outlives the test.
-struct TempConfig {
-  /// Directory created for this test (removed recursively on drop).
-  dir: PathBuf,
-}
-
-impl Drop for TempConfig {
-  fn drop(&mut self) {
-    let _ = std::fs::remove_dir_all(&self.dir);
-  }
-}
-
-/// Write a JSON config carrying the SAME validated values as `world`
-/// (database URL, Redis URL from the single-node topology, both key prefixes,
-/// issuer, and the active key ring), returning the guard plus the path stem.
-///
-/// The extension is omitted from the returned path because `Config::load`
-/// resolves `D_OAUTH_CONFIG` through `File::with_name`, which probes supported
-/// formats (`tests/bootstrap.rs` uses the same pattern).
-fn write_config(world: &World) -> Result<(TempConfig, String), TestError> {
-  write_config_with_redis(world, None)
-}
-
-/// Like [`write_config`], but an explicit Redis URL overrides the world's, so
-/// the fail-closed test can point the CLI at an unavailable server.
-fn write_config_with_redis(
-  world: &World,
-  redis_override: Option<&str>,
-) -> Result<(TempConfig, String), TestError> {
-  let config = &world.state.config;
-  let redis_url = match redis_override {
-    Some(url) => url.to_owned(),
-    None => match &config.redis.topology {
-      RedisTopology::Single { url } => url.expose_secret().to_owned(),
-      _ => {
-        return Err(fail(
-          "CLI config fixture requires the single-node Redis topology",
-        ));
-      }
-    },
-  };
-  let (pepper_id, pepper) = config
-    .keys
-    .active_pepper()
-    .ok_or_else(|| fail("active token pepper is missing"))?;
-  let (totp_id, totp) = config
-    .keys
-    .active_totp_key()
-    .ok_or_else(|| fail("active TOTP key is missing"))?;
-  let (pii_id, pii) = config
-    .keys
-    .active_pii_key()
-    .ok_or_else(|| fail("active PII key is missing"))?;
-
-  let fixture = serde_json::json!({
-    "issuer": config.issuer,
-    "environment": "development",
-    "bind_addr": "127.0.0.1:0",
-    "health_addr": "127.0.0.1:0",
-    "tls": {"cert_path": "/tmp/e2e-cert.pem", "key_path": "/tmp/e2e-key.pem"},
-    "database": {"url": config.database.url.expose_secret()},
-    "redis": {
-      "url": redis_url,
-      "durability": "waitaof",
-      "token_key_prefix": config.redis.token_key_prefix,
-      "ratelimit_key_prefix": config.redis.ratelimit_key_prefix,
-    },
-    "token_pepper": pepper.expose_secret(),
-    "token_pepper_id": pepper_id.as_str(),
-    "totp_encryption_key": totp.expose_secret(),
-    "totp_key_id": totp_id.as_str(),
-    "pii_encryption_key": pii.expose_secret(),
-    "pii_key_id": pii_id.as_str(),
-    "rate_limit": open_rate_limit(),
-  });
-
-  let dir = std::env::temp_dir().join(format!("cli-disable-{}", uuid::Uuid::new_v4()));
-  std::fs::create_dir_all(&dir)?;
-  let file = dir.join("d-oauth.json");
-  std::fs::write(
-    &file,
-    serde_json::to_vec(&fixture).map_err(|error| fail(format!("config JSON failed: {error}")))?,
-  )?;
-  // The fixture carries live key material; keep it owner-only on disk.
-  #[cfg(unix)]
-  {
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))?;
-  }
-  let stem = file.with_extension("");
-  let path = stem
-    .to_str()
-    .map(str::to_owned)
-    .ok_or_else(|| fail(format!("non-UTF-8 temp path: {}", stem.display())))?;
-  Ok((TempConfig { dir }, path))
-}
 
 /// Whether one Redis key still exists.
 async fn key_exists(conn: &mut RedisConn, key: &str) -> Result<bool, TestError> {
@@ -236,7 +116,7 @@ async fn cli_user_disable_purges_redis_and_flips_the_flag() -> Result<(), TestEr
     "seeded user must start enabled",
   )?;
 
-  let (_config_guard, config_path) = write_config(&world)?;
+  let (_config_guard, config_path) = write_cli_config(&world, None)?;
   let output = tokio::process::Command::new(server_binary()?)
     .args(["user", "disable", "--email", EMAIL])
     .env("D_OAUTH_CONFIG", &config_path)
@@ -279,7 +159,7 @@ async fn cli_user_disable_fails_closed_when_redis_is_down() -> Result<(), TestEr
   let access_key = world.store.access_key(&access_hash);
   let refresh_key = world.store.refresh_key(&refresh_hash);
 
-  let (_config_guard, config_path) = write_config_with_redis(&world, Some("redis://127.0.0.1:1"))?;
+  let (_config_guard, config_path) = write_cli_config(&world, Some("redis://127.0.0.1:1"))?;
   let output = tokio::process::Command::new(server_binary()?)
     .args(["user", "disable", "--email", EMAIL])
     .env("D_OAUTH_CONFIG", &config_path)

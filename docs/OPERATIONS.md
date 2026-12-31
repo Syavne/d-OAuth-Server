@@ -14,8 +14,8 @@ the audit stream, key and certificate rotation, and backup and restore.
 - The `migrate` subcommand owns the schema and is the only writer of it.
 - The `serve` subcommand serves OAuth and never migrates and never provisions.
 - Every mutation (scopes, users, entitlements, redirect URIs, resource
-  servers, client attachments, client access-token format) is audited on the
-  `audit` tracing target.
+  servers, client lifecycle, client attachments, client access-token format)
+  is audited on the `audit` tracing target.
 - Secrets are read from stdin, a file, or the environment, never from argv. A
   secret is printed only when the operator asked for a one-time value.
 
@@ -113,7 +113,7 @@ another enabled `admin:users:*` scope) is refused (`Conflict`) under the shared
 guard lock; enabling is never refused. The enabled scope
 catalog is what `GET /.well-known/oauth-authorization-server` (discovery document) advertises as `scopes_supported`.
 
-### Redirect URIs and client attachments
+### Client lifecycle, redirect URIs, and client attachments
 
 ```bash
 d-oauth-server redirect-uri create <uri> [--kind authorize|post_logout] [--description <text>]
@@ -121,11 +121,70 @@ d-oauth-server redirect-uri list
 d-oauth-server redirect-uri enable <uri> [--kind authorize|post_logout]
 d-oauth-server redirect-uri disable <uri> [--kind authorize|post_logout]
 d-oauth-server redirect-uri delete <uri> [--kind authorize|post_logout]
+d-oauth-server client create --client-id <id> --name <name> --scope <scope> --grant-types authorization_code,refresh_token --token-endpoint-auth-method client_secret_basic --dpop-bound --access-token-format opaque --show-secret
+d-oauth-server client rotate-secret --client-id <id> --show-secret
+d-oauth-server client deactivate --client-id <id>
 d-oauth-server client attach-redirect-uri --client-id <id> --uri <uri> [--kind authorize|post_logout]
 d-oauth-server client detach-redirect-uri --client-id <id> --uri <uri> [--kind authorize|post_logout]
 d-oauth-server client redirect-uris --client-id <id>
 d-oauth-server client set-access-token-format --client-id <id> --format opaque|jwt
 ```
+
+`client create` provisions a client from the CLI. A secret-based client
+(`--token-endpoint-auth-method client_secret_basic` (the default) or
+`client_secret_post`) gets a freshly generated 256-bit secret, stored only as
+an Argon2id hash and printed exactly once after the insert commits. There is no
+`--secret` flag and no secret is read from the environment, a file, or stdin.
+The print obeys the one-time-secret guard: it goes only to an interactive
+terminal unless `--show-secret` acknowledges a redirected stdout; a non-TTY
+without `--show-secret` refuses before any lookup or write. Secret-based auth
+requires `--dpop-bound` (the only sender constraint the CLI offers;
+`--token-endpoint-auth-method none` creates a public client that stores no
+secret hash, prints no secret, and needs no `--show-secret`). Defaults are
+`--grant-types authorization_code,refresh_token`, response types `["code"]`,
+and `--access-token-format opaque`; `client create --access-token-format jwt`
+opts a new client into JWT access tokens at provisioning time (still gated by
+the server-wide JWT switch). `--grant-types` is comma-separated, deduped, and
+checked against the operator allowlist `authorization_code`, `refresh_token`,
+`urn:ietf:params:oauth:grant-type:device_code`, and `client_credentials`;
+`client_credentials` is refused with `--token-endpoint-auth-method none`.
+`--scope` is space-separated and every token must be enabled in the runtime
+catalog (the stored value is normalized to space-separated tokens).
+`--client-id` is trimmed and must be non-empty, at most 128 bytes, with no
+whitespace or control characters; `--name` must be non-empty and at most 256
+bytes. Creation needs an active PII key ring because `client_repo::insert`
+seals `client_name` (and any sealed metadata). The row stores
+`client_secret_expires_at` as `NULL` (the CLI never sets a secret expiry) and no
+RFC 7592 registration token, so `/register/{client_id}` answers `401`; no
+redirect URI is attached at create — catalog it and call
+`client attach-redirect-uri` before `/authorize`. Duplicate client ids are a
+clean `already exists` error in any state (active or deactivated). `client
+create` is the operator path that can provision the `client_credentials` grant;
+DCR and CIMD keep their own narrower allowlists.
+
+`client rotate-secret` generates a fresh secret and replaces the stored hash
+with no expiry (`client_secret_expires_at` stays `NULL`), printing the new
+secret once after the update commits (same non-TTY/`--show-secret` rule, checked
+before any lookup or write). An unknown id is a clean not-found error; a
+deactivated id and any stored auth method other than `client_secret_basic` or
+`client_secret_post` (public `none`, `private_key_jwt`, mTLS) are refused with
+nothing changed. The old secret stops verifying immediately; existing tokens
+are not revoked — use `client deactivate` for a compromise.
+
+`client deactivate` is a soft delete that revokes before deactivating. An
+unknown id is a clean not-found error (non-zero, before any Redis access); an
+already-inactive row prints `already deactivated` and exits `0` without Redis;
+an active row scans and deletes the client's Redis access/refresh token records
+and grant families first, then flips `active = false` and audits
+`client.deactivate`. If Redis is unavailable the command fails non-zero with
+the client still active, and a lost race that leaves the row already inactive
+prints `already deactivated` instead of a database error. Like RFC 7592
+`DELETE`: client deactivate on Redis Cluster covers the contacted node only
+(Single and Sentinel scan fully), so tokens on other Cluster nodes may survive
+— repeat per node or wait out the token TTL. There is no CLI enable command:
+recover a mistargeted deactivation with the manual SQL update
+`UPDATE oauth_clients SET active = true WHERE client_id = '<id>';`, and note
+that the client's tokens were already revoked and stay revoked.
 
 A redirect URI is a global catalog entry; a client attaches to it. `/authorize`
 matches only the client's attached and enabled `authorize` set. Every
@@ -189,11 +248,12 @@ retries the live refresh token).
 `client set-access-token-format --client-id <id> --format opaque|jwt` is the
 OPERATOR-ONLY opt-in to JWT access tokens for one client; `opaque` (the OAuth
 2.1 baseline and column default) is what every dynamically registered client
-gets. `--format` accepts exactly `opaque` or `jwt`, and `jwt` is honored only
-while JWT access tokens are enabled by configuration. Dynamic client
-registration can never set this: a registration (`POST /register`) body that
-carries `access_token_format` is rejected with `invalid_client_metadata`. The
-JWT signing key is never printed by any command.
+gets. The same opt-in can be chosen at provisioning time with
+`client create --access-token-format jwt`. `--format` accepts exactly `opaque`
+or `jwt`, and `jwt` is honored only while JWT access tokens are enabled by
+configuration. Dynamic client registration can never set this: a registration
+(`POST /register`) body that carries `access_token_format` is rejected with
+`invalid_client_metadata`. The JWT signing key is never printed by any command.
 
 ### Declarative config
 
@@ -443,7 +503,11 @@ parameters (for example `max_age`, RFC 9470) and with schemes other than
 
 An MCP client needs a client identity at the authorization server. There are
 three supported paths. MCP's priority order is pre-registration (credentials
-already held for this server), then CIMD, then DCR. Dynamic client registration
+already held for this server), then CIMD, then DCR. The CLI pre-registration
+path is `client create` (for example a public client with
+`--token-endpoint-auth-method none`), followed by `client attach-redirect-uri`
+once its callback is in the redirect catalog; it needs no DCR initial-access
+token and mints no RFC 7592 registration token. Dynamic client registration
 is deprecated as of MCP 2026-07-28 (PR #2858) and remains in the specification
 for at least twelve months as a backwards-compatibility fallback, so the server
 keeps it gated and prefers CIMD. The paths are per-client choices; the one
@@ -570,11 +634,15 @@ validates. The redirect policy still applies: with the default `catalog` policy,
 the redirect URI must already be cataloged. For a `localhost` callback, use a
 non-`catalog` policy and set `allow_localhost_redirect=true`.
 
-There is no client-create command in the CLI. A client is created only by
-`POST /register` (with an IAT or under open registration), and the CLI manages
-existing clients through `client attach-redirect-uri`, `client
-detach-redirect-uri`, `client redirect-uris`, and `client
-set-access-token-format`.
+A client can be provisioned with `client create` (see the client lifecycle
+section above), registered by `POST /register` (with an IAT or under open
+registration), or resolved through CIMD. The CLI manages existing clients
+through `client rotate-secret`, `client deactivate`, `client
+attach-redirect-uri`, `client detach-redirect-uri`, `client redirect-uris`,
+and `client set-access-token-format`. CLI-created clients have no RFC 7592
+registration token, so rotate them with `client rotate-secret` instead of
+`PUT /register/{client_id}`; the old secret no longer verifies and existing
+tokens are not revoked.
 
 ## config sync file format
 
@@ -611,7 +679,8 @@ Redirect URIs must be absolute and are matched exactly at `/authorize` (or, for
 Resource identifiers are exact RFC 8707 resource indicators; a `*` wildcard is
 rejected. `client_access_token_formats` sets the operator-only per-client
 access-token format (`opaque` or `jwt`); it is the same operator opt-in as
-`client set-access-token-format` (dynamic registration can never set it).
+`client set-access-token-format` or `client create --access-token-format jwt`
+(dynamic registration can never set it).
 
 Apply and re-apply:
 
@@ -633,6 +702,7 @@ CLI mutations go to the `audit` target with `event = "cli.mutation"`, an
 `scope.delete`, `redirect_uri.create`, `redirect_uri.enable`,
 `redirect_uri.disable`, `redirect_uri.delete`, `resource_server.create`,
 `resource_server.enable`, `resource_server.disable`, `resource_server.delete`,
+`client.create`, `client.rotate_secret`, `client.deactivate`,
 `client.attach_redirect_uri`, `client.detach_redirect_uri`,
 `client.set_access_token_format`, `initial_access_token.issue`,
 `pii.rotate`, `totp.rewrap`, `admin.count.changed`, and the
@@ -836,9 +906,11 @@ survives a Redis loss.
 - Rotating the token pepper without retaining the old key invalidates every
   live opaque token. Plan the overlap.
 - `admin bootstrap` with a non-TTY stdout and no password source refuses rather
-  than print a generated password into job logs. `user enroll-totp` and
-  `initial-access-token issue` refuse a redirected stdout the same way unless
-  `--show-secret` is passed.
+  than print a generated password into job logs. `user enroll-totp`,
+  `initial-access-token issue`, `client create` (for a secret-based client),
+  and `client rotate-secret` refuse a redirected stdout the same way unless
+  `--show-secret` is passed; a public `client create` with
+  `--token-endpoint-auth-method none` prints no secret and needs no flag.
 - A `--password-file` must use mode `0600` (or any mode without the
   world-readable bit); a world-readable password file is rejected before it is
   read.
@@ -869,8 +941,10 @@ survives a Redis loss.
 
 - `src/cli.rs` for the command tree and flags.
 - `src/cli/ops.rs`, `src/cli/user.rs`, `src/cli/scope.rs`,
-  `src/cli/redirect.rs`, `src/cli/resource.rs`, `src/cli/sync.rs`,
-  `src/cli/admin.rs`, `src/cli/secret.rs` for implementations.
+  `src/cli/redirect.rs`, `src/cli/client.rs`, `src/cli/resource.rs`,
+  `src/cli/sync.rs`, `src/cli/admin.rs`, `src/cli/secret.rs` for
+  implementations (`redirect.rs` owns `redirect-uri`; `client.rs` owns
+  `client`).
 - `src/cli/pii/` for `pii verify|rotate` and `src/cli/totp.rs` for
   `totp rewrap`.
 - `src/crypto/field.rs` for the PII field codec and blind index.

@@ -10,6 +10,18 @@ While the version stays below `1.0.0`, a minor bump may carry a breaking change.
 
 ### Added
 
+- CLI client lifecycle commands: `d-oauth-server client create` (generated
+  256-bit secret stored only as an Argon2id hash and printed once through the
+  `--show-secret` guard; `--dpop-bound` required for secret-based auth;
+  operator `client_credentials` grant allowlist; public `none` clients store
+  no secret; `--access-token-format opaque|jwt`; no `--secret` flag),
+  `client rotate-secret` (refuses unknown, deactivated, public,
+  `private_key_jwt`, and mTLS clients; leaves `client_secret_expires_at` unset;
+  does not revoke tokens), and `client deactivate` (revokes tokens first, then
+  soft-deletes, failing closed on a Redis outage); all three emit
+  `client.create` / `client.rotate_secret` / `client.deactivate` audit events
+  and are documented in `docs/OPERATIONS.md`, `docs/SECURITY.md`, and
+  `docs/RUNBOOK.md`.
 - Shared user-mutation service `src/admin/service.rs` (`create_user`,
   `enroll_totp`, `find_user_by_email`, `find_user_by_id`, `grant_entitlement`,
   `revoke_entitlement`, `disable_user`, `tombstone_user`, `enable_user`,

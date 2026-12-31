@@ -16,7 +16,7 @@ use time::OffsetDateTime;
 
 use super::{
   Cli, CliError, ClientCommand, Command, RedirectUriCommand, ResourceServerCommand, ScopeCommand,
-  UserCommand, admin, ops, redirect, resource, scope, secret,
+  UserCommand, admin, client, ops, redirect, resource, scope, secret,
   sync::{ClientTokenFormatEntry, RedirectEntry, ResourceServerEntry, ScopeEntry, SyncFile},
   test_support::{self, TestError},
   user,
@@ -659,7 +659,7 @@ async fn cli_redirect_upsert_and_attach() -> Result<(), TestError> {
   // Attach through the CLI; then delete disables instead of deleting.
   let client_id = format!("client-{}", uuid::Uuid::new_v4().simple());
   insert_redirect_client(context.pool(), keys, &client_id).await?;
-  redirect::run_client(
+  client::run(
     &context,
     ClientCommand::AttachRedirectUri {
       client_id: client_id.clone(),
@@ -695,7 +695,7 @@ async fn cli_redirect_upsert_and_attach() -> Result<(), TestError> {
   );
 
   // Detach, then delete removes the row.
-  redirect::run_client(
+  client::run(
     &context,
     ClientCommand::DetachRedirectUri {
       client_id: client_id.clone(),
@@ -2064,7 +2064,7 @@ async fn cli_client_set_access_token_format() -> Result<(), TestError> {
       .await?;
   assert_eq!(initial, "opaque", "a new client defaults to opaque");
 
-  redirect::run_client(
+  client::run(
     &context,
     ClientCommand::SetAccessTokenFormat {
       client_id: client_id.clone(),
@@ -2106,7 +2106,7 @@ async fn cli_client_set_access_token_format() -> Result<(), TestError> {
       .await?;
   assert_eq!(synced, "jwt", "sync must apply the declared format");
 
-  let unknown = redirect::run_client(
+  let unknown = client::run(
     &context,
     ClientCommand::SetAccessTokenFormat {
       client_id: "no-such-client".to_owned(),

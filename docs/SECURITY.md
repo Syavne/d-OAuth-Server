@@ -846,9 +846,16 @@ exposed; do not skip ahead because a later step looks cheaper.
    slipping between generations. Run `pii verify` and only then retire the old
    key. See
    [OPERATIONS.md](OPERATIONS.md#pii-and-totp-key-rotation).
-4. **Client secrets fourth.** Rotate every confidential client secret through
-   RFC 7592 `PUT /register/{client_id}`, which mints a fresh secret when the
-   method is secret-based and returns it once.
+4. **Client secrets fourth.** Rotate every confidential client secret. A
+   CLI-created client has no RFC 7592 registration token, so rotate it with
+   `d-oauth-server client rotate-secret --client-id <id>` (the new secret
+   prints once; the old secret stops verifying and existing tokens are not
+   revoked). A DCR-registered client rotates through RFC 7592
+   `PUT /register/{client_id}`, which mints a fresh secret when the method is
+   secret-based and returns it once. For a compromised client, run
+   `d-oauth-server client deactivate --client-id <id>`: it revokes the
+   client's tokens before deactivating the row, so live tokens are never
+   stranded behind a dead client.
 5. **DCR registration tokens last.** The same `PUT /register/{client_id}` call
    rotates the registration access token on every update, and the response
    carries the only copy. Do not re-issue DCR tokens by replaying an

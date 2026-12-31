@@ -156,9 +156,14 @@ correlation. No step below writes a secret to a log.
       every blind index, verify with `d-oauth-server pii verify`, and only then
       retire the old key. See
       [OPERATIONS.md](OPERATIONS.md#pii-and-totp-key-rotation).
-- [ ] **4. Rotate every confidential client secret.** Read the current metadata,
-      then re-submit it through RFC 7592 `PUT /register/{client_id}` to mint a
-      new secret and a new registration token:
+- [ ] **4. Rotate every confidential client secret.** A client created through
+      the operator CLI has no RFC 7592 registration token, so rotate it with
+      `d-oauth-server client rotate-secret --client-id <id>` (add
+      `--show-secret` when stdout is not a TTY; the new secret prints once and
+      the old secret stops verifying; existing tokens are not revoked). For a
+      DCR-registered client, read the current metadata and re-submit it through
+      RFC 7592 `PUT /register/{client_id}` to mint a new secret and a new
+      registration token:
 
       ```sh
       curl -sS https://<issuer>/register/<client_id> \
@@ -172,7 +177,12 @@ correlation. No step below writes a secret to a log.
 
       The `PUT` response carries `client_secret` and
       `registration_access_token` exactly once. Store both before the process
-      exits; the previous registration token immediately answers `403`.
+      exits; the previous registration token immediately answers `403`. For a
+      compromised client, `d-oauth-server client deactivate --client-id <id>`
+      revokes its tokens before deactivating it (rotation alone leaves live
+      tokens). To undo a mistargeted deactivation, run
+      `UPDATE oauth_clients SET active = true WHERE client_id = '<id>';` — its
+      tokens were already revoked and stay revoked.
 - [ ] **5. Rotate every DCR registration token.** Every successful `PUT` above
       already rotated the registration token. If you also need new
       registrations after the breach, issue a fresh single-use initial-access

@@ -47,8 +47,9 @@ use crate::keys::KeyRing;
 ///
 /// Returns [`AppError::DuplicateClientIdentity`] on a duplicate subject DN or
 /// thumbprint (including a lost INSERT race via `23505`),
-/// [`AppError::PiiDecrypt`] when a stored ciphertext fails to open, or a
-/// masked error on any other database failure.
+/// [`AppError::DuplicateClientId`] on a duplicate `client_id` (including a
+/// lost INSERT race via `23505`), [`AppError::PiiDecrypt`] when a stored
+/// ciphertext fails to open, or a masked error on any other database failure.
 pub async fn insert(pool: &PgPool, keys: &KeyRing, new: &NewClient) -> Result<Client, AppError> {
   check_mtls_duplicates(
     pool,

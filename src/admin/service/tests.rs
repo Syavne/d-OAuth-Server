@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use secrecy::ExposeSecret as _;
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -776,5 +777,108 @@ async fn service_scope_disable_guards_last_admin() -> Result<(), TestError> {
     service::ScopeDeleteOutcome::Disabled,
     "a referenced scope is disabled, not deleted"
   );
+  Ok(())
+}
+
+/// Covers the guarded-error and non-found branches of the shared service that
+/// the client-lifecycle integration gate found uncovered on the integrated
+/// tree (admin module floor): unknown users and scopes, the unreferenced
+/// delete path, the upsert-updated outcome, and the `sqlx` error conversion.
+#[tokio::test]
+async fn service_admin_error_branches_fail_closed() -> Result<(), TestError> {
+  let harness = harness().await?;
+  let deps = deps(&harness);
+  let missing_user = Uuid::new_v4();
+
+  let error = match service::set_admin(&deps, missing_user, true).await {
+    Err(error) => error,
+    Ok(()) => return Err("set_admin must reject an unknown user".into()),
+  };
+  assert!(matches!(error, ServiceError::NotFound));
+
+  let error = match service::revoke_entitlement(&deps, missing_user, "api:read").await {
+    Err(error) => error,
+    Ok(_) => return Err("revoke_entitlement must reject an unknown user".into()),
+  };
+  assert!(matches!(error, ServiceError::NotFound));
+
+  let mut conn = harness.conn.clone();
+  let error = match service::disable_user(&deps, &mut conn, &harness.store, missing_user).await {
+    Err(error) => error,
+    Ok(()) => return Err("disable_user must reject an unknown user".into()),
+  };
+  assert!(matches!(error, ServiceError::NotFound));
+
+  let missing_scope = format!("missing:{}", Uuid::new_v4().simple());
+  let error = match service::set_scope_enabled(&deps, &missing_scope, true).await {
+    Err(error) => error,
+    Ok(()) => return Err("enabling an unknown scope must fail".into()),
+  };
+  assert!(matches!(error, ServiceError::ScopeNotFound));
+  let error = match service::set_scope_enabled(&deps, &missing_scope, false).await {
+    Err(error) => error,
+    Ok(()) => return Err("disabling an unknown scope must fail".into()),
+  };
+  assert!(matches!(error, ServiceError::ScopeNotFound));
+  let error = match service::delete_scope(&deps, &missing_scope).await {
+    Err(error) => error,
+    Ok(outcome) => {
+      return Err(format!("deleting an unknown scope must fail, got {outcome:?}").into());
+    }
+  };
+  assert!(matches!(error, ServiceError::ScopeNotFound));
+
+  let unreferenced = format!("free:{}", Uuid::new_v4().simple());
+  seed_scope(&harness, &unreferenced).await?;
+  assert_eq!(
+    service::delete_scope(&deps, &unreferenced).await?,
+    service::ScopeDeleteOutcome::Deleted,
+  );
+
+  let updated = format!("update:{}", Uuid::new_v4().simple());
+  seed_scope(&harness, &updated).await?;
+  assert_eq!(
+    service::upsert_scope(&deps, &updated, "changed description", true).await?,
+    service::ScopeUpsertOutcome::Updated,
+  );
+
+  // A closed pool maps sqlx errors through `ServiceError::from`.
+  let closed = sqlx::postgres::PgPoolOptions::new()
+    .max_connections(1)
+    .connect_lazy(harness.config.database.url.expose_secret())?;
+  closed.close().await;
+  let closed_deps = ServiceDeps {
+    pool: &closed,
+    keys: &harness.config.keys,
+    config: &harness.config,
+  };
+  let error = match service::set_admin(&closed_deps, Uuid::new_v4(), true).await {
+    Err(error) => error,
+    Ok(()) => return Err("a closed pool must fail".into()),
+  };
+  assert!(matches!(error, ServiceError::App(_)));
+  Ok(())
+}
+
+/// A corrupt sealed email must fail closed before any row mutation.
+#[tokio::test]
+async fn service_admin_corrupt_email_fails_closed() -> Result<(), TestError> {
+  let harness = harness().await?;
+  let user_id = create_plain(&harness, &unique_email("service-corrupt-email")).await?;
+  sqlx::query("UPDATE users SET email_enc = $2 WHERE id = $1")
+    .bind(user_id)
+    .bind(vec![0u8; 32])
+    .execute(&harness.pool)
+    .await?;
+  let deps = deps(&harness);
+  let mut conn = harness.conn.clone();
+  let error = match service::disable_user(&deps, &mut conn, &harness.store, user_id).await {
+    Err(error) => error,
+    Ok(()) => return Err("a corrupt email ciphertext must fail closed".into()),
+  };
+  assert!(matches!(
+    error,
+    ServiceError::App(crate::error::AppError::PiiDecrypt)
+  ));
   Ok(())
 }

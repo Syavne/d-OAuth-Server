@@ -9,6 +9,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use secrecy::ExposeSecret as _;
 use tracing_subscriber::layer::SubscriberExt as _;
 
 use super::context::{CliError, Context};
@@ -98,6 +99,27 @@ pub async fn harness() -> Result<Lease<Harness>, TestError> {
 pub async fn context() -> Result<(Lease<Harness>, Context), TestError> {
   let harness = harness().await?;
   let context = Context::from_config(harness.config.clone()).await?;
+  Ok((harness, context))
+}
+
+/// Build an operator context over the shared harness whose config points Redis
+/// at `redis_url`.
+///
+/// Used by fail-closed tests that need the same database and key ring as the
+/// live harness but an unreachable Redis endpoint. The returned lease keeps
+/// the harness alive alongside the context.
+///
+/// # Errors
+/// Returns [`TestError`] when the config is invalid or the pool cannot connect.
+pub async fn context_with_redis(redis_url: &str) -> Result<(Lease<Harness>, Context), TestError> {
+  let harness = harness().await?;
+  let config = Arc::new(test_config(
+    harness.config.database.url.expose_secret(),
+    redis_url,
+    &harness.config.redis.token_key_prefix,
+    &harness.config.redis.ratelimit_key_prefix,
+  )?);
+  let context = Context::from_config(config).await?;
   Ok((harness, context))
 }
 

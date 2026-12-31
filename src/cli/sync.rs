@@ -9,6 +9,7 @@ use std::{fmt, path::Path};
 use serde::Deserialize;
 
 use super::{
+  client,
   context::{CliError, Context, audit},
   redirect, resource, scope,
 };
@@ -251,7 +252,7 @@ pub async fn apply(context: &Context, file: &SyncFile) -> Result<SyncReport, Cli
   }
 
   for entry in &file.client_redirect_uris {
-    redirect::ensure_client_exists(context, &entry.client_id).await?;
+    client::ensure_client_exists(context, &entry.client_id).await?;
     let redirect_id = redirect::find_redirect_id(context, &entry.uri, &entry.kind).await?;
     report.attachments_added +=
       u64::from(redirect_repo::attach(context.pool(), &entry.client_id, redirect_id, None).await?);
@@ -264,7 +265,7 @@ pub async fn apply(context: &Context, file: &SyncFile) -> Result<SyncReport, Cli
         entry.access_token_format, entry.client_id
       )));
     }
-    redirect::ensure_client_exists(context, &entry.client_id).await?;
+    client::ensure_client_exists(context, &entry.client_id).await?;
     if client_repo::set_access_token_format(
       context.pool(),
       &entry.client_id,
