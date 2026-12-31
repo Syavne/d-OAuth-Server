@@ -272,7 +272,6 @@ fn app_state(h: &Harness) -> AppState {
     redis: h.conn.clone(),
     config: Arc::clone(&h.config),
     keys: Arc::new(h.config.keys.clone()),
-    transition_unsafe: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     clock: Clock::system(),
     cimd_fetcher: crate::protocol::cimd::ssrf_fetcher(),
   }

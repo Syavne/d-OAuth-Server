@@ -446,17 +446,20 @@ Reference: AES-256-GCM (`ring`), HKDF-SHA256, HMAC-SHA256.
   application with a versioned AES-256-GCM field codec
   (`src/crypto/field.rs`). The key is derived from the PII master key with
   HKDF-SHA256 (info `pii-field-gcm-v1`), never from the TOTP key.
-- The runtime is encrypt-only: writers store only `_enc`/`_index` and never
-  the legacy plaintext columns, and config load rejects the raw dual-write
+- The runtime is encrypt-only: writers store only `_enc`/`_index`, and the
+  contract migration `migrations/1791590400_pii_contract.sql` drops the legacy
+  plaintext columns and their constraints/indexes and makes the required
+  encrypted/indexed columns `NOT NULL`. Config load rejects the raw dual-write
   switch when true with `ConfigError::PiiDualWriteUnsupported`.
 - A keyed-HMAC blind index (`{kid}:{hex}`, info `pii-blind-index-v1`) is stored
   for the columns that are looked up or must stay unique: `email_index`, the
   two mTLS indexes, and `uri_index`. Encrypted bytes cannot be compared or made
   unique directly, so the index is what enforces uniqueness and equality.
 - A read accepts candidates across every retained key id, newest first, so a
-  lookup keeps working while an old key is retained. A create or register path
-  runs an explicit dual-predicate uniqueness pre-check because a partial unique
-  index cannot span a sealed row and a not-yet-backfilled plaintext row.
+  lookup keeps working while an old key is retained. Uniqueness is enforced by
+  the partial unique indexes on the blind-index columns (`email_index`, the two
+  mTLS indexes, and `(uri_index, kind)`), and the required encrypted/indexed
+  columns are `NOT NULL`.
 - TOTP secrets use a per-row envelope (blob version 3): a random DEK wrapped by
   a key derived from the TOTP key (info `totp-kek-v1`). The data AAD excludes
   the key id, so a DEK can be re-wrapped under a new key without re-encrypting
@@ -790,7 +793,7 @@ store can be shown untouched.
 | Scopes, entitlements, timestamps, actor ids | Plaintext | Metadata disclosure. |
 | Client public keys (`jwks`) | Plaintext | Public by design. |
 | `is_admin`, `disabled`, `must_change_password`, `totp_enabled`, timestamps | Plaintext | Metadata disclosure. |
-| Client registration metadata (`grant_types`, `response_types`, `token_endpoint_auth_method`, `software_id`, `active`, `dpop_bound_access_tokens`, `client_id_issued_at`, `client_secret_expires_at`) and catalog metadata (scope/redirect `description`, `enabled`, `kind`, actor ids `granted_by`/`created_by`/`attached_by`) | Plaintext | Metadata disclosure. |
+| Client registration metadata (`grant_types`, `response_types`, `token_endpoint_auth_method`, `active`, `dpop_bound_access_tokens`, `client_id_issued_at`, `client_secret_expires_at`) and catalog metadata (scope/redirect `description`, `enabled`, `kind`, actor ids `granted_by`/`created_by`/`attached_by`) | Plaintext | Metadata disclosure. |
 
 If the key store leaked too, the dump is a full compromise: TOTP secrets and
 the sealed directory decrypt, the Argon2id hashes are the only barrier left on

@@ -504,7 +504,6 @@ mod router_tests {
       redis: RedisConn::Single(manager),
       config: Arc::new(config),
       keys,
-      transition_unsafe: Arc::new(std::sync::atomic::AtomicBool::new(false)),
       clock: Clock::system(),
       cimd_fetcher: crate::protocol::cimd::ssrf_fetcher(),
     })

@@ -1,7 +1,7 @@
 //! mTLS revocation: a registered certificate self-revokes over the verified
 //! peer chain; an unknown certificate fails closed as `invalid_client`.
 
-use std::sync::{Arc, atomic::AtomicBool};
+use std::sync::Arc;
 
 use axum::{
   Router,
@@ -95,7 +95,6 @@ fn app_state(
     redis,
     config: Arc::new(config),
     keys: Arc::new(test_keys()?),
-    transition_unsafe: Arc::new(AtomicBool::new(false)),
     clock: Clock::system(),
     cimd_fetcher: crate::protocol::cimd::ssrf_fetcher(),
   })

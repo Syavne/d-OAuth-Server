@@ -14,8 +14,37 @@ use std::collections::BTreeSet;
 
 use common::{
   OAUTH_CLIENTS_SQL, OAUTH_CLIENTS_VERSION, TestError, client_columns, client_indexes,
-  insert_client, is_unique_violation, migrate, postgres,
+  is_unique_violation, migrate, postgres,
 };
+
+/// Insert one test row on the first-migration (pre-contract) schema, where the
+/// legacy plaintext identity columns are still the uniqueness surface.
+async fn insert_client(
+  pool: &sqlx::PgPool,
+  id: uuid::Uuid,
+  client_id: &str,
+  subject_dn: Option<&str>,
+  thumbprint: Option<&str>,
+) -> Result<(), sqlx::Error> {
+  sqlx::query(
+    "INSERT INTO oauth_clients (
+       id, client_id, client_id_issued_at, client_name,
+       grant_types, response_types, scope, token_endpoint_auth_method,
+       tls_client_auth_subject_dn, tls_client_auth_cert_thumbprint,
+       created_at, updated_at
+     ) VALUES ($1, $2, now(), $3,
+               ARRAY['client_credentials'], ARRAY['token'], 'api:read',
+               'client_secret_basic', $4, $5, now(), now())",
+  )
+  .bind(id)
+  .bind(client_id)
+  .bind("Migration Test Client")
+  .bind(subject_dn)
+  .bind(thumbprint)
+  .execute(pool)
+  .await
+  .map(|_| ())
+}
 
 /// The migration is compiled into the binary's embedded migrator.
 #[test]

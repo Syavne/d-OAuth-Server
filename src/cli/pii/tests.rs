@@ -1,7 +1,8 @@
-//! `test(pii_backfill_)` / `test(pii_verify_)` suite: cutover backfill + checks.
+//! `test(pii_verify_)` / `test(pii_rotate_)` suite: structural checks and
+//! key rotation over sealed PII.
 //!
 //! Every test gets a fresh migrated database from
-//! [`crate::db::test_support`]: `pii backfill` and `pii verify` scan whole
+//! [`crate::db::test_support`]: `pii verify` and `pii rotate` scan whole
 //! tables, so the shared CLI harness would race other suites. Only counts are
 //! asserted, never values or key material.
 
@@ -10,12 +11,11 @@ use serde_json::json;
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
-use super::backfill::backfill_with;
 use super::ensure_clean;
 use super::rotate::rotate_with;
 use super::verify::verify_with;
 use crate::cli::test_support::TestError;
-use crate::crypto::field::{blind_index_active, open_text, seal_text};
+use crate::crypto::field::{blind_index_active, open_json, open_text, seal_json, seal_text};
 use crate::crypto::totp as crypto_totp;
 use crate::db::test_support::migrated_pool;
 use crate::db::user_repo::normalize_email;
@@ -48,273 +48,123 @@ macro_rules! fresh_pool {
   };
 }
 
-/// Insert a legacy `users` row: plaintext email plus an optional TOTP blob.
-async fn insert_user(
+/// Seal one `users` row under `keys`: required ciphertext and blind index are
+/// present, plaintext columns are never written.
+async fn insert_sealed_user(
   pool: &PgPool,
+  keys: &KeyRing,
   id: Uuid,
-  email: Option<&str>,
+  email: &str,
   totp: Option<&[u8]>,
 ) -> Result<(), TestError> {
+  let canonical = normalize_email(email);
+  let sealed =
+    seal_text(keys, &canonical).map_err(|error| TestError::Harness(error.to_string()))?;
+  let index = blind_index_active(keys, &canonical);
   sqlx::query(
-    "INSERT INTO users (id, email, password_hash, totp_secret_enc, totp_enabled, created_at, updated_at) \
-     VALUES ($1, $2, 'x', $3, false, now(), now())",
+    "INSERT INTO users (id, password_hash, email_enc, email_index, totp_secret_enc, \
+       totp_enabled, created_at, updated_at) \
+     VALUES ($1, 'x', $2, $3, $4, false, now(), now())",
   )
   .bind(id)
-  .bind(email)
+  .bind(&sealed)
+  .bind(&index)
   .bind(totp)
   .execute(pool)
   .await?;
   Ok(())
 }
 
-/// Insert a legacy `oauth_clients` row with every PII column in plaintext.
-async fn insert_client(pool: &PgPool, client_id: &str) -> Result<Uuid, TestError> {
+/// Seal one `oauth_clients` row with every optional ciphertext populated and
+/// paired mTLS indexes. Returns the row's id.
+async fn insert_sealed_client(
+  pool: &PgPool,
+  keys: &KeyRing,
+  client_id: &str,
+  name: &str,
+) -> Result<Uuid, TestError> {
   let id = Uuid::new_v4();
+  let seal =
+    |plain: &str| seal_text(keys, plain).map_err(|error| TestError::Harness(error.to_string()));
+  let name_enc = seal(name)?;
+  let contacts_enc = seal_json(keys, &json!({"email": "ops@example.test"}))
+    .map_err(|error| TestError::Harness(error.to_string()))?;
+  let request_uris_enc = seal_json(keys, &json!(["https://app.example.test/request.jwk"]))
+    .map_err(|error| TestError::Harness(error.to_string()))?;
+  let jwks_uri_enc = seal("https://app.example.test/jwks")?;
+  let software_enc = seal("sw-test")?;
+  let dn = "CN=sealed-test";
+  let thumb = "THUMB-SEALED";
+  let dn_enc = seal(dn)?;
+  let thumb_enc = seal(thumb)?;
+  let dn_index = blind_index_active(keys, dn);
+  let thumb_index = blind_index_active(keys, thumb);
   sqlx::query(
-    "INSERT INTO oauth_clients (id, client_id, client_id_issued_at, client_name, grant_types, \
-       response_types, scope, token_endpoint_auth_method, jwks_uri, tls_client_auth_subject_dn, \
-       tls_client_auth_cert_thumbprint, software_id, contacts, request_uris, created_at, updated_at) \
-     VALUES ($1, $2, now(), 'Legacy Client', ARRAY['authorization_code'], ARRAY['code'], \
-       'api:read', 'none', 'https://legacy.example.test/jwks', 'CN=legacy', 'THUMB-LEGACY', \
-       'sw-legacy', $3, $4, now(), now())",
+    "INSERT INTO oauth_clients (id, client_id, client_id_issued_at, client_name_enc, \
+       contacts_enc, request_uris_enc, jwks_uri_enc, software_id_enc, \
+       tls_client_auth_subject_dn_enc, tls_client_auth_cert_thumbprint_enc, \
+       tls_client_auth_subject_dn_index, tls_client_auth_cert_thumbprint_index, \
+       grant_types, response_types, scope, token_endpoint_auth_method, created_at, updated_at) \
+     VALUES ($1, $2, now(), $3, $4, $5, $6, $7, $8, $9, $10, $11, \
+       ARRAY['authorization_code'], ARRAY['code'], 'api:read', 'none', now(), now())",
   )
   .bind(id)
   .bind(client_id)
-  .bind(json!({"email": "ops@legacy.example.test"}))
-  .bind(json!(["https://legacy.example.test/request.jwk"]))
+  .bind(&name_enc)
+  .bind(&contacts_enc)
+  .bind(&request_uris_enc)
+  .bind(&jwks_uri_enc)
+  .bind(&software_enc)
+  .bind(&dn_enc)
+  .bind(&thumb_enc)
+  .bind(&dn_index)
+  .bind(&thumb_index)
   .execute(pool)
   .await?;
   Ok(id)
 }
 
-/// Insert a legacy `redirect_uris` row with the URI in plaintext.
-async fn insert_redirect(pool: &PgPool, uri: &str) -> Result<Uuid, TestError> {
-  let id = Uuid::new_v4();
-  sqlx::query(
-    "INSERT INTO redirect_uris (id, uri, kind, enabled, description, created_at, updated_at) \
-     VALUES ($1, $2, 'authorize', true, '', now(), now())",
-  )
-  .bind(id)
-  .bind(uri)
-  .execute(pool)
-  .await?;
-  Ok(id)
-}
-
-/// The stored plaintext of one column, if still present.
-async fn plaintext(
+/// Seal one `redirect_uris` row with its ciphertext and blind index.
+async fn insert_sealed_redirect(
   pool: &PgPool,
-  sql: &'static str,
-  id: Uuid,
-) -> Result<Option<String>, TestError> {
-  let row = sqlx::query(sql).bind(id).fetch_one(pool).await?;
-  Ok(row.try_get::<Option<String>, _>(0)?)
-}
-
-/// Every `oauth_clients` plaintext PII column of one row must be blanked.
-async fn assert_client_plaintext_blank(pool: &PgPool, id: Uuid) -> Result<(), TestError> {
-  let row = sqlx::query(
-    "SELECT client_name, contacts, request_uris, jwks_uri, software_id, \
-       tls_client_auth_subject_dn, tls_client_auth_cert_thumbprint \
-     FROM oauth_clients WHERE id = $1",
+  keys: &KeyRing,
+  uri: &str,
+) -> Result<Uuid, TestError> {
+  let id = Uuid::new_v4();
+  let sealed = seal_text(keys, uri).map_err(|error| TestError::Harness(error.to_string()))?;
+  let index = blind_index_active(keys, uri);
+  sqlx::query(
+    "INSERT INTO redirect_uris (id, uri_enc, uri_index, kind, enabled, description, \
+       created_at, updated_at) \
+     VALUES ($1, $2, $3, 'authorize', true, '', now(), now())",
   )
   .bind(id)
-  .fetch_one(pool)
+  .bind(&sealed)
+  .bind(&index)
+  .execute(pool)
   .await?;
-  assert_eq!(row.try_get::<Option<String>, _>("client_name")?, None);
-  assert_eq!(
-    row.try_get::<Option<serde_json::Value>, _>("contacts")?,
-    None
-  );
-  assert_eq!(
-    row.try_get::<Option<serde_json::Value>, _>("request_uris")?,
-    None
-  );
-  assert_eq!(row.try_get::<Option<String>, _>("jwks_uri")?, None);
-  assert_eq!(row.try_get::<Option<String>, _>("software_id")?, None);
-  assert_eq!(
-    row.try_get::<Option<String>, _>("tls_client_auth_subject_dn")?,
-    None
-  );
-  assert_eq!(
-    row.try_get::<Option<String>, _>("tls_client_auth_cert_thumbprint")?,
-    None
-  );
-  Ok(())
+  Ok(id)
 }
 
 #[tokio::test]
-async fn pii_backfill_encrypts_and_blanks_plaintext() -> Result<(), TestError> {
+async fn pii_verify_without_plaintext_check() -> Result<(), TestError> {
   let (_db, pool) = fresh_pool!()?;
   let keys = test_keys()?;
 
-  let mixed_email = "Backfill-Me@Example.Test";
-  let canonical = normalize_email(mixed_email);
-  let v2 = crypto_totp::encrypt_v2(&keys, TOTP_SECRET)
-    .map_err(|error| TestError::Harness(error.to_string()))?;
-  let user_id = Uuid::new_v4();
-  insert_user(&pool, user_id, Some(mixed_email), Some(&v2)).await?;
-  let client_id = insert_client(&pool, "backfill-client").await?;
-  let redirect_id = insert_redirect(&pool, "https://app.example.test/callback").await?;
+  insert_sealed_user(&pool, &keys, Uuid::new_v4(), "contract@example.test", None).await?;
+  insert_sealed_client(&pool, &keys, "contract-client", "Contract Client").await?;
+  insert_sealed_redirect(&pool, &keys, "https://app.example.test/cb").await?;
 
-  let report = backfill_with(&pool, &keys)
-    .await
-    .map_err(|error| TestError::Harness(error.to_string()))?;
-  assert_eq!(report.users_sealed, 1);
-  assert_eq!(report.clients_sealed, 1);
-  assert_eq!(report.redirects_sealed, 1);
-  assert_eq!(report.totp_upgraded, 1);
-
-  // Users: plaintext blanked, ciphertext opens to the canonical email, the
-  // blind index matches the active key, and the TOTP blob is now v3.
-  assert_eq!(
-    plaintext(&pool, "SELECT email FROM users WHERE id = $1", user_id).await?,
-    None
-  );
-  let row = sqlx::query("SELECT email_enc, email_index, totp_secret_enc FROM users WHERE id = $1")
-    .bind(user_id)
-    .fetch_one(&pool)
-    .await?;
-  let email_enc = row.try_get::<Option<Vec<u8>>, _>("email_enc")?;
-  let email_index = row.try_get::<Option<String>, _>("email_index")?;
-  let totp = row.try_get::<Option<Vec<u8>>, _>("totp_secret_enc")?;
-  let blob = email_enc.ok_or(TestError::Missing("email_enc"))?;
-  assert_eq!(
-    open_text(&keys, &blob).map_err(|error| TestError::Harness(error.to_string()))?,
-    canonical
-  );
-  assert_eq!(email_index, Some(blind_index_active(&keys, &canonical)));
-  let totp_blob = totp.ok_or(TestError::Missing("totp_secret_enc"))?;
-  assert_eq!(totp_blob.first().copied(), Some(3));
-  assert_eq!(
-    crypto_totp::decrypt_secret(&keys, &totp_blob)
-      .map_err(|error| TestError::Harness(error.to_string()))?,
-    TOTP_SECRET
-  );
-
-  // Clients: every plaintext column blanked, every `_enc` opens, and both
-  // mTLS blind indexes match the active key under the exact string.
-  assert_client_plaintext_blank(&pool, client_id).await?;
-  let row = sqlx::query(
-    "SELECT client_name_enc, contacts_enc, request_uris_enc, jwks_uri_enc, software_id_enc, \
-       tls_client_auth_subject_dn_enc, tls_client_auth_cert_thumbprint_enc, \
-       tls_client_auth_subject_dn_index, tls_client_auth_cert_thumbprint_index \
-     FROM oauth_clients WHERE id = $1",
-  )
-  .bind(client_id)
-  .fetch_one(&pool)
-  .await?;
-  let name: Vec<u8> = row.try_get("client_name_enc")?;
-  assert_eq!(
-    open_text(&keys, &name).map_err(|error| TestError::Harness(error.to_string()))?,
-    "Legacy Client"
-  );
-  let dn: Vec<u8> = row.try_get("tls_client_auth_subject_dn_enc")?;
-  assert_eq!(
-    open_text(&keys, &dn).map_err(|error| TestError::Harness(error.to_string()))?,
-    "CN=legacy"
-  );
-  let thumb: Vec<u8> = row.try_get("tls_client_auth_cert_thumbprint_enc")?;
-  assert_eq!(
-    open_text(&keys, &thumb).map_err(|error| TestError::Harness(error.to_string()))?,
-    "THUMB-LEGACY"
-  );
-  assert_eq!(
-    row.try_get::<Option<String>, _>("tls_client_auth_subject_dn_index")?,
-    Some(blind_index_active(&keys, "CN=legacy"))
-  );
-  assert_eq!(
-    row.try_get::<Option<String>, _>("tls_client_auth_cert_thumbprint_index")?,
-    Some(blind_index_active(&keys, "THUMB-LEGACY"))
-  );
-
-  // Redirects: plaintext blanked, ciphertext opens, index matches exactly.
-  assert_eq!(
-    plaintext(
-      &pool,
-      "SELECT uri FROM redirect_uris WHERE id = $1",
-      redirect_id
-    )
-    .await?,
-    None
-  );
-  let row = sqlx::query("SELECT uri_enc, uri_index FROM redirect_uris WHERE id = $1")
-    .bind(redirect_id)
-    .fetch_one(&pool)
-    .await?;
-  let uri_enc: Vec<u8> = row.try_get("uri_enc")?;
-  assert_eq!(
-    open_text(&keys, &uri_enc).map_err(|error| TestError::Harness(error.to_string()))?,
-    "https://app.example.test/callback"
-  );
-  assert_eq!(
-    row.try_get::<Option<String>, _>("uri_index")?,
-    Some(blind_index_active(
-      &keys,
-      "https://app.example.test/callback"
-    ))
-  );
-
-  // A fully backfilled database verifies clean (the exit-0 path).
   let report = verify_with(&pool, &keys)
     .await
     .map_err(|error| TestError::Harness(error.to_string()))?;
   assert!(report.is_clean());
+  assert_eq!(
+    report.to_string(),
+    "pii verify: undecryptable=0 totp_below_v3=0 index_mismatch=0 unpaired_mtls=0",
+    "verify reports only the structural counters; plaintext and presence counters are retired"
+  );
   ensure_clean(&report).map_err(|error| TestError::Harness(error.to_string()))?;
-  Ok(())
-}
-
-#[tokio::test]
-async fn pii_backfill_is_idempotent() -> Result<(), TestError> {
-  let (_db, pool) = fresh_pool!()?;
-  let keys = test_keys()?;
-
-  let user_id = Uuid::new_v4();
-  insert_user(&pool, user_id, Some("idem@example.test"), None).await?;
-  let first = backfill_with(&pool, &keys)
-    .await
-    .map_err(|error| TestError::Harness(error.to_string()))?;
-  assert_eq!(first.users_sealed, 1);
-  let sealed: Vec<u8> = sqlx::query_scalar("SELECT email_enc FROM users WHERE id = $1")
-    .bind(user_id)
-    .fetch_one(&pool)
-    .await?;
-
-  let second = backfill_with(&pool, &keys)
-    .await
-    .map_err(|error| TestError::Harness(error.to_string()))?;
-  assert_eq!(second.users_sealed, 0, "a re-run must seal zero users");
-  assert_eq!(second.clients_sealed, 0, "a re-run must seal zero clients");
-  assert_eq!(
-    second.redirects_sealed, 0,
-    "a re-run must seal zero redirects"
-  );
-  assert_eq!(
-    second.totp_upgraded, 0,
-    "a re-run must upgrade zero TOTP blobs"
-  );
-  let again: Vec<u8> = sqlx::query_scalar("SELECT email_enc FROM users WHERE id = $1")
-    .bind(user_id)
-    .fetch_one(&pool)
-    .await?;
-  assert_eq!(sealed, again, "a re-run must not touch sealed bytes");
-  Ok(())
-}
-
-#[tokio::test]
-async fn pii_verify_detects_plaintext() -> Result<(), TestError> {
-  let (_db, pool) = fresh_pool!()?;
-  let keys = test_keys()?;
-
-  insert_user(&pool, Uuid::new_v4(), Some("plain@example.test"), None).await?;
-  let report = verify_with(&pool, &keys)
-    .await
-    .map_err(|error| TestError::Harness(error.to_string()))?;
-  assert!(report.plaintext > 0, "legacy plaintext must be counted");
-  assert!(
-    ensure_clean(&report).is_err(),
-    "plaintext must exit non-zero"
-  );
   Ok(())
 }
 
@@ -324,16 +174,7 @@ async fn pii_verify_detects_corrupt_ciphertext() -> Result<(), TestError> {
   let keys = test_keys()?;
 
   let id = Uuid::new_v4();
-  let sealed = seal_text(&keys, "sealed@example.test")
-    .map_err(|error| TestError::Harness(error.to_string()))?;
-  sqlx::query(
-    "INSERT INTO users (id, email, password_hash, email_enc, email_index, totp_enabled, created_at, updated_at) \
-     VALUES ($1, NULL, 'x', $2, 'k1:00', false, now(), now())",
-  )
-  .bind(id)
-  .bind(&sealed)
-  .execute(&pool)
-  .await?;
+  insert_sealed_user(&pool, &keys, id, "sealed@example.test", None).await?;
   let corrupt: &[u8] = b"corrupt-blob";
   sqlx::query("UPDATE users SET email_enc = $2 WHERE id = $1")
     .bind(id)
@@ -362,7 +203,7 @@ async fn pii_verify_rejects_non_v3_totp() -> Result<(), TestError> {
 
   let v2 = crypto_totp::encrypt_v2(&keys, TOTP_SECRET)
     .map_err(|error| TestError::Harness(error.to_string()))?;
-  insert_user(&pool, Uuid::new_v4(), None, Some(&v2)).await?;
+  insert_sealed_user(&pool, &keys, Uuid::new_v4(), "v2@example.test", Some(&v2)).await?;
   let report = verify_with(&pool, &keys)
     .await
     .map_err(|error| TestError::Harness(error.to_string()))?;
@@ -383,16 +224,12 @@ async fn pii_verify_detects_inconsistent_index() -> Result<(), TestError> {
   let (_db, pool) = fresh_pool!()?;
   let keys = test_keys()?;
 
-  let sealed = seal_text(&keys, "indexed@example.test")
-    .map_err(|error| TestError::Harness(error.to_string()))?;
-  sqlx::query(
-    "INSERT INTO users (id, email, password_hash, email_enc, email_index, totp_enabled, created_at, updated_at) \
-     VALUES ($1, NULL, 'x', $2, 'k1:00', false, now(), now())",
-  )
-  .bind(Uuid::new_v4())
-  .bind(&sealed)
-  .execute(&pool)
-  .await?;
+  let id = Uuid::new_v4();
+  insert_sealed_user(&pool, &keys, id, "indexed@example.test", None).await?;
+  sqlx::query("UPDATE users SET email_index = 'k1:00' WHERE id = $1")
+    .bind(id)
+    .execute(&pool)
+    .await?;
   let report = verify_with(&pool, &keys)
     .await
     .map_err(|error| TestError::Harness(error.to_string()))?;
@@ -400,7 +237,6 @@ async fn pii_verify_detects_inconsistent_index() -> Result<(), TestError> {
     report.index_mismatch > 0,
     "a mismatched blind index must be counted"
   );
-  assert_eq!(report.missing_index, 0);
   assert_eq!(report.undecryptable, 0, "the ciphertext itself still opens");
   assert!(
     ensure_clean(&report).is_err(),
@@ -410,55 +246,30 @@ async fn pii_verify_detects_inconsistent_index() -> Result<(), TestError> {
 }
 
 #[tokio::test]
-async fn pii_verify_detects_missing_required_encrypted_field() -> Result<(), TestError> {
+async fn pii_verify_detects_inconsistent_redirect_and_mtls_index() -> Result<(), TestError> {
   let (_db, pool) = fresh_pool!()?;
   let keys = test_keys()?;
-  insert_user(&pool, Uuid::new_v4(), Some("plain@example.test"), None).await?;
-  insert_redirect(&pool, "https://missing-enc.example.test/cb").await?;
-  insert_client(&pool, "missing-enc-client").await?;
-  let report = verify_with(&pool, &keys)
-    .await
-    .map_err(|error| TestError::Harness(error.to_string()))?;
-  assert_eq!(
-    report.missing_encrypted, 3,
-    "user email_enc, redirect uri_enc, and client name_enc must be required"
-  );
-  assert!(ensure_clean(&report).is_err());
-  Ok(())
-}
 
-#[tokio::test]
-async fn pii_verify_detects_missing_required_index() -> Result<(), TestError> {
-  let (_db, pool) = fresh_pool!()?;
-  let keys = test_keys()?;
-  let sealed_email = seal_text(&keys, "missing-index@example.test")
-    .map_err(|error| TestError::Harness(error.to_string()))?;
-  sqlx::query(
-    "INSERT INTO users (id, email, password_hash, email_enc, email_index, totp_enabled, created_at, updated_at) \
-     VALUES ($1, NULL, 'x', $2, NULL, false, now(), now())",
-  )
-  .bind(Uuid::new_v4())
-  .bind(&sealed_email)
-  .execute(&pool)
-  .await?;
-  let sealed_uri = seal_text(&keys, "https://missing-index.example.test/cb")
-    .map_err(|error| TestError::Harness(error.to_string()))?;
-  sqlx::query(
-    "INSERT INTO redirect_uris (id, uri, uri_enc, uri_index, kind, enabled, description, created_at, updated_at) \
-     VALUES ($1, NULL, $2, NULL, 'authorize', true, '', now(), now())",
-  )
-  .bind(Uuid::new_v4())
-  .bind(&sealed_uri)
-  .execute(&pool)
-  .await?;
+  let redirect_id = insert_sealed_redirect(&pool, &keys, "https://indexed.example.test/cb").await?;
+  sqlx::query("UPDATE redirect_uris SET uri_index = 'k1:00' WHERE id = $1")
+    .bind(redirect_id)
+    .execute(&pool)
+    .await?;
+  let client_id =
+    insert_sealed_client(&pool, &keys, "indexed-mtls-client", "Indexed Client").await?;
+  sqlx::query("UPDATE oauth_clients SET tls_client_auth_subject_dn_index = 'k1:00' WHERE id = $1")
+    .bind(client_id)
+    .execute(&pool)
+    .await?;
+
   let report = verify_with(&pool, &keys)
     .await
     .map_err(|error| TestError::Harness(error.to_string()))?;
   assert_eq!(
-    report.missing_index, 2,
-    "user email_index and redirect uri_index must be required"
+    report.index_mismatch, 2,
+    "one mismatched redirect index and one mismatched mTLS index must be counted"
   );
-  assert_eq!(report.index_mismatch, 0);
+  assert_eq!(report.undecryptable, 0);
   assert!(ensure_clean(&report).is_err());
   Ok(())
 }
@@ -517,40 +328,17 @@ fn new_key_only() -> Result<KeyRing, TestError> {
   .map_err(|error| TestError::Harness(error.to_string()))
 }
 
-/// Seal one legacy `users` row directly under the old key (post-backfill shape:
-/// plaintext NULL, `_enc` + `_index` present).
-async fn insert_sealed_user(pool: &PgPool, keys: &KeyRing, email: &str) -> Result<Uuid, TestError> {
-  let id = Uuid::new_v4();
-  let canonical = normalize_email(email);
-  let sealed =
-    seal_text(keys, &canonical).map_err(|error| TestError::Harness(error.to_string()))?;
-  let index = blind_index_active(keys, &canonical);
-  sqlx::query(
-    "INSERT INTO users (id, email, password_hash, email_enc, email_index, totp_enabled, created_at, updated_at) \
-     VALUES ($1, NULL, 'x', $2, $3, false, now(), now())",
-  )
-  .bind(id)
-  .bind(&sealed)
-  .bind(&index)
-  .execute(pool)
-  .await?;
-  Ok(id)
-}
-
 #[tokio::test]
 async fn pii_rotate_reencrypts_and_reindexes() -> Result<(), TestError> {
   let (_db, pool) = fresh_pool!()?;
   let old = test_keys()?;
   let rotated = rotated_keys()?;
 
-  // Seed every table under the old key via the proven backfill path.
+  // Seed every table under the old key with contract-valid sealed rows.
   let user_id = Uuid::new_v4();
-  insert_user(&pool, user_id, Some("Rotate-Me@Example.Test"), None).await?;
-  let client_id = insert_client(&pool, "rotate-client").await?;
-  let redirect_id = insert_redirect(&pool, "https://app.example.test/rotated").await?;
-  backfill_with(&pool, &old)
-    .await
-    .map_err(|error| TestError::Harness(error.to_string()))?;
+  insert_sealed_user(&pool, &old, user_id, "Rotate-Me@Example.Test", None).await?;
+  let client_id = insert_sealed_client(&pool, &old, "rotate-client", "Rotate Client").await?;
+  let redirect_id = insert_sealed_redirect(&pool, &old, "https://app.example.test/rotated").await?;
 
   let report = rotate_with(&pool, &rotated)
     .await
@@ -578,32 +366,44 @@ async fn pii_rotate_reencrypts_and_reindexes() -> Result<(), TestError> {
   );
 
   let row = sqlx::query(
-    "SELECT tls_client_auth_subject_dn_enc, tls_client_auth_subject_dn_index, \
+    "SELECT client_name_enc, contacts_enc, request_uris_enc, jwks_uri_enc, software_id_enc, \
+       tls_client_auth_subject_dn_enc, tls_client_auth_subject_dn_index, \
        tls_client_auth_cert_thumbprint_enc, tls_client_auth_cert_thumbprint_index \
      FROM oauth_clients WHERE id = $1",
   )
   .bind(client_id)
   .fetch_one(&pool)
   .await?;
+  let name = row.try_get::<Option<Vec<u8>>, _>("client_name_enc")?;
+  assert_eq!(
+    open_text(&fresh, &name.ok_or(TestError::Missing("client_name_enc"))?)
+      .map_err(|error| TestError::Harness(error.to_string()))?,
+    "Rotate Client"
+  );
+  let contacts = row.try_get::<Option<Vec<u8>>, _>("contacts_enc")?;
+  let contacts_json =
+    open_json::<serde_json::Value>(&fresh, &contacts.ok_or(TestError::Missing("contacts_enc"))?)
+      .map_err(|error| TestError::Harness(error.to_string()))?;
+  assert_eq!(contacts_json, json!({"email": "ops@example.test"}));
   let dn = row.try_get::<Option<Vec<u8>>, _>("tls_client_auth_subject_dn_enc")?;
   let dn_blob = dn.ok_or(TestError::Missing("tls_client_auth_subject_dn_enc"))?;
   assert_eq!(
     open_text(&fresh, &dn_blob).map_err(|error| TestError::Harness(error.to_string()))?,
-    "CN=legacy"
+    "CN=sealed-test"
   );
   assert_eq!(
     row.try_get::<Option<String>, _>("tls_client_auth_subject_dn_index")?,
-    Some(blind_index_active(&fresh, "CN=legacy"))
+    Some(blind_index_active(&fresh, "CN=sealed-test"))
   );
   let thumb = row.try_get::<Option<Vec<u8>>, _>("tls_client_auth_cert_thumbprint_enc")?;
   let thumb_blob = thumb.ok_or(TestError::Missing("tls_client_auth_cert_thumbprint_enc"))?;
   assert_eq!(
     open_text(&fresh, &thumb_blob).map_err(|error| TestError::Harness(error.to_string()))?,
-    "THUMB-LEGACY"
+    "THUMB-SEALED"
   );
   assert_eq!(
     row.try_get::<Option<String>, _>("tls_client_auth_cert_thumbprint_index")?,
-    Some(blind_index_active(&fresh, "THUMB-LEGACY"))
+    Some(blind_index_active(&fresh, "THUMB-SEALED"))
   );
 
   let row = sqlx::query("SELECT uri_enc, uri_index FROM redirect_uris WHERE id = $1")
@@ -624,11 +424,7 @@ async fn pii_rotate_reencrypts_and_reindexes() -> Result<(), TestError> {
     ))
   );
 
-  // Plaintext columns stay blank and the new-key lookup resolves the user.
-  assert_eq!(
-    plaintext(&pool, "SELECT email FROM users WHERE id = $1", user_id).await?,
-    None
-  );
+  // The new-key lookup resolves the rotated user.
   let found = crate::db::user_repo::find_by_email(&pool, &fresh, "rotate-me@example.test").await?;
   assert_eq!(found.map(|record| record.id), Some(user_id));
   Ok(())
@@ -641,10 +437,7 @@ async fn pii_rotate_is_idempotent() -> Result<(), TestError> {
   let rotated = rotated_keys()?;
 
   let user_id = Uuid::new_v4();
-  insert_user(&pool, user_id, Some("idem-rotate@example.test"), None).await?;
-  backfill_with(&pool, &old)
-    .await
-    .map_err(|error| TestError::Harness(error.to_string()))?;
+  insert_sealed_user(&pool, &old, user_id, "idem-rotate@example.test", None).await?;
   let first = rotate_with(&pool, &rotated)
     .await
     .map_err(|error| TestError::Harness(error.to_string()))?;
@@ -681,18 +474,22 @@ async fn pii_rotate_aborts_batch_on_collision() -> Result<(), TestError> {
   let rotated = rotated_keys()?;
 
   // Two rows for the same canonical email, both sealed under the old key. The
-  // second carries a NULL index (partial unique indexes skip NULLs), so both
-  // inserts succeed; rotating them in one batch must collide on the new index.
-  let first_id = insert_sealed_user(&pool, &old, "dupe@example.test").await?;
+  // second carries a non-conflicting stale index (from another address), so
+  // both inserts succeed; rotating them in one batch must collide on the new
+  // index for the shared email.
+  let first_id = Uuid::new_v4();
+  insert_sealed_user(&pool, &old, first_id, "dupe@example.test", None).await?;
   let second_id = Uuid::new_v4();
   let sealed =
     seal_text(&old, "dupe@example.test").map_err(|error| TestError::Harness(error.to_string()))?;
+  let stale_index = blind_index_active(&old, "other@example.test");
   sqlx::query(
-    "INSERT INTO users (id, email, password_hash, email_enc, email_index, totp_enabled, created_at, updated_at) \
-     VALUES ($1, NULL, 'x', $2, NULL, false, now(), now())",
+    "INSERT INTO users (id, password_hash, email_enc, email_index, totp_enabled, created_at, updated_at) \
+     VALUES ($1, 'x', $2, $3, false, now(), now())",
   )
   .bind(second_id)
   .bind(&sealed)
+  .bind(&stale_index)
   .execute(&pool)
   .await?;
 
@@ -719,12 +516,13 @@ async fn pii_rotate_aborts_batch_on_collision() -> Result<(), TestError> {
 }
 
 #[tokio::test]
-async fn pii_backfill_aborts_on_malformed_ciphertext() -> Result<(), TestError> {
+async fn pii_rotate_aborts_on_malformed_ciphertext() -> Result<(), TestError> {
   let (_db, pool) = fresh_pool!()?;
-  let keys = test_keys()?;
+  let old = test_keys()?;
+  let rotated = rotated_keys()?;
 
   let id = Uuid::new_v4();
-  insert_user(&pool, id, Some("retry@example.test"), None).await?;
+  insert_sealed_user(&pool, &old, id, "malformed@example.test", None).await?;
   let corrupt: &[u8] = b"corrupt-blob";
   sqlx::query("UPDATE users SET email_enc = $2 WHERE id = $1")
     .bind(id)
@@ -732,15 +530,19 @@ async fn pii_backfill_aborts_on_malformed_ciphertext() -> Result<(), TestError> 
     .execute(&pool)
     .await?;
 
-  let failed = backfill_with(&pool, &keys).await;
+  let failed = rotate_with(&pool, &rotated).await;
   assert!(
     failed.is_err(),
     "a malformed ciphertext must abort the batch"
   );
+  let stored: Option<Vec<u8>> = sqlx::query_scalar("SELECT email_enc FROM users WHERE id = $1")
+    .bind(id)
+    .fetch_one(&pool)
+    .await?;
   assert_eq!(
-    plaintext(&pool, "SELECT email FROM users WHERE id = $1", id).await?,
-    Some("retry@example.test".to_owned()),
-    "the aborted batch must leave the plaintext intact for retry"
+    stored.as_deref(),
+    Some(corrupt),
+    "the aborted batch must leave the malformed blob intact"
   );
   Ok(())
 }

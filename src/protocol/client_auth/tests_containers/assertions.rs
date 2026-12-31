@@ -142,13 +142,12 @@ async fn private_key_jwt_jwks_uri_fetch() -> TestResult {
     Some("https://127.0.0.1:9/jwks.json"),
   )
   .await?;
-  let sealed: bool = sqlx::query_scalar(
-    "SELECT jwks_uri_enc IS NOT NULL AND jwks_uri IS NULL FROM oauth_clients WHERE client_id = $1",
-  )
-  .bind(client_id)
-  .fetch_one(&h.pool)
-  .await
-  .map_err(TestError::Database)?;
+  let sealed: bool =
+    sqlx::query_scalar("SELECT jwks_uri_enc IS NOT NULL FROM oauth_clients WHERE client_id = $1")
+      .bind(client_id)
+      .fetch_one(&h.pool)
+      .await
+      .map_err(TestError::Database)?;
   if !sealed {
     return Err(TestError::Unexpected(
       "jwks_uri not encrypt-only at rest".to_owned(),

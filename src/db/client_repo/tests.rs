@@ -124,41 +124,49 @@ async fn client_repo_insert_and_find_round_trip() -> Result<(), TestError> {
     Some("round-trip-thumb")
   );
 
-  // Encrypt-only: no PII plaintext at rest, ciphertext + blind indexes set.
+  // Encrypt-only: ciphertext + blind indexes set (legacy plaintext columns
+  // are dropped by the contract migration).
   let at_rest = sqlx::query(
-    "SELECT client_name, client_name_enc, contacts, contacts_enc, jwks_uri, jwks_uri_enc, \
-       tls_client_auth_subject_dn, tls_client_auth_subject_dn_enc, \
-       tls_client_auth_subject_dn_index, tls_client_auth_cert_thumbprint, \
+    "SELECT client_name_enc, contacts_enc, jwks_uri_enc, \
+       tls_client_auth_subject_dn_enc, tls_client_auth_subject_dn_index, \
        tls_client_auth_cert_thumbprint_enc, tls_client_auth_cert_thumbprint_index \
      FROM oauth_clients WHERE client_id = 'client-round-trip'",
   )
   .fetch_one(&pool)
   .await?;
   use sqlx::Row as _;
-  let name_plain: Option<String> = at_rest.try_get("client_name")?;
   let name_enc: Option<Vec<u8>> = at_rest.try_get("client_name_enc")?;
-  let contacts_plain: Option<serde_json::Value> = at_rest.try_get("contacts")?;
-  let contacts_enc: Option<Vec<u8>> = at_rest.try_get("contacts_enc")?;
-  let jwks_uri_plain: Option<String> = at_rest.try_get("jwks_uri")?;
-  let jwks_uri_enc: Option<Vec<u8>> = at_rest.try_get("jwks_uri_enc")?;
-  let dn_plain: Option<String> = at_rest.try_get("tls_client_auth_subject_dn")?;
-  let dn_enc: Option<Vec<u8>> = at_rest.try_get("tls_client_auth_subject_dn_enc")?;
-  let dn_index: Option<String> = at_rest.try_get("tls_client_auth_subject_dn_index")?;
-  let thumb_plain: Option<String> = at_rest.try_get("tls_client_auth_cert_thumbprint")?;
-  let thumb_enc: Option<Vec<u8>> = at_rest.try_get("tls_client_auth_cert_thumbprint_enc")?;
-  let thumb_index: Option<String> = at_rest.try_get("tls_client_auth_cert_thumbprint_index")?;
-  assert_eq!(name_plain, None);
   assert!(name_enc.is_some());
-  assert_eq!(contacts_plain, None);
-  assert!(contacts_enc.is_some());
-  assert_eq!(jwks_uri_plain, None);
-  assert!(jwks_uri_enc.is_some());
-  assert_eq!(dn_plain, None);
-  assert!(dn_enc.is_some());
-  assert!(dn_index.is_some());
-  assert_eq!(thumb_plain, None);
-  assert!(thumb_enc.is_some());
-  assert!(thumb_index.is_some());
+  assert!(
+    at_rest
+      .try_get::<Option<Vec<u8>>, _>("contacts_enc")?
+      .is_some()
+  );
+  assert!(
+    at_rest
+      .try_get::<Option<Vec<u8>>, _>("jwks_uri_enc")?
+      .is_some()
+  );
+  assert!(
+    at_rest
+      .try_get::<Option<Vec<u8>>, _>("tls_client_auth_subject_dn_enc")?
+      .is_some()
+  );
+  assert!(
+    at_rest
+      .try_get::<Option<String>, _>("tls_client_auth_subject_dn_index")?
+      .is_some()
+  );
+  assert!(
+    at_rest
+      .try_get::<Option<Vec<u8>>, _>("tls_client_auth_cert_thumbprint_enc")?
+      .is_some()
+  );
+  assert!(
+    at_rest
+      .try_get::<Option<String>, _>("tls_client_auth_cert_thumbprint_index")?
+      .is_some()
+  );
   // Ciphertext never embeds the cleartext.
   let enc = name_enc.ok_or("missing client_name_enc")?;
   assert!(
@@ -327,8 +335,8 @@ async fn client_repo_update_metadata_allowlist() -> Result<(), TestError> {
   Ok(())
 }
 
-/// Attached+enabled redirect URIs (sealed or legacy plaintext) and registered+
-/// enabled scopes are allowed.
+/// Attached+enabled sealed redirect URIs and registered+enabled scopes are
+/// allowed.
 #[tokio::test]
 async fn client_repo_redirect_and_scope_rules() -> Result<(), TestError> {
   let (_db, pool) = migrated_pool().await?;
@@ -352,29 +360,8 @@ async fn client_repo_redirect_and_scope_rules() -> Result<(), TestError> {
   .await?;
   redirect_repo::attach(&pool, "client-rules", sealed.id, None).await?;
 
-  // Legacy NULL-index row: plaintext only, no ciphertext and no index.
-  let legacy_id = Uuid::new_v4();
-  sqlx::query(
-    "INSERT INTO redirect_uris (id, uri, kind, description, created_by, created_at, updated_at) \
-     VALUES ($1, $2, 'authorize', '', NULL, now(), now())",
-  )
-  .bind(legacy_id)
-  .bind("https://legacy.example.test/cb")
-  .execute(&pool)
-  .await?;
-  redirect_repo::attach(&pool, "client-rules", legacy_id, None).await?;
-
-  // Only the sealed row matches; the legacy plaintext row is invisible.
+  // Only the sealed attached row matches.
   assert!(redirect_uri_allowed(&pool, &keys, "client-rules", "https://app.example.test/cb").await?);
-  assert!(
-    !redirect_uri_allowed(
-      &pool,
-      &keys,
-      "client-rules",
-      "https://legacy.example.test/cb"
-    )
-    .await?
-  );
 
   // An unknown URI, and an enabled-but-unattached catalog URI, do not match.
   let _ = redirect_repo::upsert(
@@ -528,35 +515,13 @@ async fn client_repo_encrypt_only_metadata_round_trip() -> Result<(), TestError>
 
   use crate::crypto::field::blind_index_active;
   let row = sqlx::query(
-    "SELECT client_name, client_name_enc, contacts, contacts_enc, request_uris, \
-       request_uris_enc, jwks_uri, jwks_uri_enc, software_id, software_id_enc, \
-       tls_client_auth_subject_dn, tls_client_auth_subject_dn_enc, \
-       tls_client_auth_subject_dn_index, tls_client_auth_cert_thumbprint, \
+    "SELECT client_name_enc, contacts_enc, request_uris_enc, jwks_uri_enc, software_id_enc, \
+       tls_client_auth_subject_dn_enc, tls_client_auth_subject_dn_index, \
        tls_client_auth_cert_thumbprint_enc, tls_client_auth_cert_thumbprint_index \
      FROM oauth_clients WHERE client_id = 'client-encrypt-only'",
   )
   .fetch_one(&pool)
   .await?;
-  for plain in [
-    "client_name",
-    "contacts",
-    "request_uris",
-    "jwks_uri",
-    "software_id",
-    "tls_client_auth_subject_dn",
-    "tls_client_auth_cert_thumbprint",
-  ] {
-    match plain {
-      "contacts" | "request_uris" => {
-        let value: Option<serde_json::Value> = row.try_get(plain)?;
-        assert!(value.is_none(), "plaintext {plain} must be NULL at rest");
-      }
-      _ => {
-        let value: Option<String> = row.try_get(plain)?;
-        assert!(value.is_none(), "plaintext {plain} must be NULL at rest");
-      }
-    }
-  }
   for enc in [
     "client_name_enc",
     "contacts_enc",
@@ -642,42 +607,35 @@ async fn client_repo_encrypt_only_metadata_round_trip() -> Result<(), TestError>
   assert_eq!(updated.contacts, None);
   assert_eq!(updated.software_id, None);
   let row = sqlx::query(
-    "SELECT client_name, jwks_uri, contacts, contacts_enc, request_uris, \
-       request_uris_enc, software_id, tls_client_auth_subject_dn, \
-       tls_client_auth_cert_thumbprint, tls_client_auth_subject_dn_enc, \
-       tls_client_auth_subject_dn_index, tls_client_auth_cert_thumbprint_enc, \
-       tls_client_auth_cert_thumbprint_index \
+    "SELECT client_name_enc, jwks_uri_enc, contacts_enc, request_uris_enc, software_id_enc, \
+       tls_client_auth_subject_dn_enc, tls_client_auth_cert_thumbprint_enc, \
+       tls_client_auth_subject_dn_index, tls_client_auth_cert_thumbprint_index \
      FROM oauth_clients WHERE client_id = 'client-encrypt-only'",
   )
   .fetch_one(&pool)
   .await?;
-  for plain in [
-    "client_name",
-    "jwks_uri",
-    "software_id",
-    "tls_client_auth_subject_dn",
-    "tls_client_auth_cert_thumbprint",
-  ] {
-    let value: Option<String> = row.try_get(plain)?;
-    assert!(
-      value.is_none(),
-      "plaintext {plain} must stay NULL after update"
-    );
-  }
-  for plain in ["contacts", "request_uris"] {
-    let value: Option<serde_json::Value> = row.try_get(plain)?;
-    assert!(
-      value.is_none(),
-      "plaintext {plain} must stay NULL after update"
-    );
-  }
+  assert!(
+    row
+      .try_get::<Option<Vec<u8>>, _>("client_name_enc")?
+      .is_some()
+  );
+  assert!(row.try_get::<Option<Vec<u8>>, _>("jwks_uri_enc")?.is_some());
   for enc in [
     "contacts_enc",
     "request_uris_enc",
+    "software_id_enc",
     "tls_client_auth_subject_dn_enc",
     "tls_client_auth_cert_thumbprint_enc",
+    "tls_client_auth_subject_dn_index",
+    "tls_client_auth_cert_thumbprint_index",
   ] {
-    let value: Option<Vec<u8>> = row.try_get(enc)?;
+    let value: Option<Vec<u8>> = if enc.ends_with("_index") {
+      row
+        .try_get::<Option<String>, _>(enc)?
+        .map(String::into_bytes)
+    } else {
+      row.try_get(enc)?
+    };
     assert!(value.is_none(), "{enc} must clear when the metadata clears");
   }
   Ok(())
@@ -696,6 +654,36 @@ async fn client_repo_corrupt_ciphertext_fails_closed() -> Result<(), TestError> 
     .await?;
   let error = match find_active_by_client_id(&pool, &keys, "client-corrupt").await {
     Ok(_) => return Err("corrupt ciphertext read succeeded".into()),
+    Err(error) => error,
+  };
+  assert!(matches!(error, AppError::PiiDecrypt));
+  assert_eq!(error.code(), OAuthErrorCode::TemporarilyUnavailable);
+  assert_eq!(error.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+  Ok(())
+}
+
+/// A NULL required ciphertext on a pre-contract/restored schema still fails
+/// closed as `PiiDecrypt` (503), never as a SQLx decode 500.
+#[tokio::test]
+async fn client_repo_null_required_ciphertext_fails_closed_as_pii_decrypt() -> Result<(), TestError>
+{
+  let (_db, pool) = migrated_pool().await?;
+  let keys = test_keys()?;
+  sqlx::query("ALTER TABLE oauth_clients ALTER COLUMN client_name_enc DROP NOT NULL")
+    .execute(&pool)
+    .await?;
+  sqlx::query(
+    "INSERT INTO oauth_clients (id, client_id, client_id_issued_at, client_name_enc, \
+       grant_types, response_types, scope, token_endpoint_auth_method, active, \
+       dpop_bound_access_tokens, access_token_format, created_at, updated_at) \
+     VALUES ($1, 'null-ciphertext', now(), NULL, ARRAY['authorization_code'], \
+       ARRAY['code'], '', 'none', true, false, 'opaque', now(), now())",
+  )
+  .bind(Uuid::new_v4())
+  .execute(&pool)
+  .await?;
+  let error = match find_active_by_client_id(&pool, &keys, "null-ciphertext").await {
+    Ok(_) => return Err("NULL client_name_enc read succeeded".into()),
     Err(error) => error,
   };
   assert!(matches!(error, AppError::PiiDecrypt));

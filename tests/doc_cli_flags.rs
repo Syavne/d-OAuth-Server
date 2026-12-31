@@ -13,12 +13,7 @@ use std::{collections::BTreeSet, path::PathBuf, process::Command};
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// The migration commands, as the CLI path segments that select them.
-const COMMANDS: &[&[&str]] = &[
-  &["pii", "backfill"],
-  &["pii", "verify"],
-  &["pii", "rotate"],
-  &["totp", "rewrap"],
-];
+const COMMANDS: &[&[&str]] = &[&["pii", "verify"], &["pii", "rotate"], &["totp", "rewrap"]];
 
 /// The real binary Cargo builds for the integration test target.
 fn binary() -> PathBuf {
@@ -95,6 +90,27 @@ fn doc_flags(docs: &str, command: &[&str]) -> BTreeSet<String> {
     }
   }
   flags
+}
+
+/// `pii backfill` is retired in the contract release: the CLI must reject it
+/// as an unknown subcommand and the `pii --help` surface must not advertise it.
+#[test]
+fn pii_cli_retired_backfill_command() -> TestResult {
+  let retired = Command::new(binary())
+    .args(["pii", "backfill", "--help"])
+    .output()?;
+  if retired.status.success() {
+    return Err("`d-oauth-server pii backfill` must not be accepted".into());
+  }
+  let stderr = String::from_utf8_lossy(&retired.stderr);
+  if !stderr.contains("unrecognized subcommand") {
+    return Err(format!("expected an unrecognized-subcommand error, got: {stderr}").into());
+  }
+  let help = run_help(&["pii"])?;
+  if help.split_whitespace().any(|token| token == "backfill") {
+    return Err("`pii --help` must not list the retired backfill subcommand".into());
+  }
+  Ok(())
 }
 
 #[test]

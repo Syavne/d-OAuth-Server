@@ -26,54 +26,13 @@ use d_oauth::{
 use secrecy::SecretString;
 mod common;
 
-/// The `oauth_clients` migration, embedded byte-for-byte from the repo.
-const OAUTH_CLIENTS_SQL: &str = include_str!("../migrations/1791072000_oauth_clients.sql");
-
-/// The forward-only client column additions the repository queries need.
-const CLIENT_DPOP_BOUND_SQL: &str = include_str!("../migrations/1791244800_client_dpop_bound.sql");
-
-/// The resource-server catalog plus the `oauth_clients.access_token_format`
-/// column the repository SELECT/INSERT needs.
-const RESOURCE_SERVERS_SQL: &str = include_str!("../migrations/1791504000_resource_servers.sql");
-
-/// Start a fresh database on the shared test Postgres and connect a pool
-/// to it (see `tests/common/mod.rs`). Each test migrates its own database,
-/// so parallel tests never share state.
+/// A fresh database on the shared test Postgres with every embedded migration
+/// applied (the contracted schema), pooled for one test. Parallel tests never
+/// share state.
 async fn mtls_postgres() -> Result<sqlx::PgPool, TestError> {
-  common::postgres()
+  common::fresh_migrated_db()
     .await
     .map_err(|error| TestError::Setup(error.to_string()))
-}
-
-/// Apply the embedded forward-only client migrations exactly as the migrator
-/// would, including the resource-server/JWT-format migration, so the harness
-/// schema cannot silently diverge when a column is added.
-async fn mtls_migrate(pool: &sqlx::PgPool) -> Result<(), TestError> {
-  sqlx::raw_sql(OAUTH_CLIENTS_SQL).execute(pool).await?;
-  sqlx::raw_sql(CLIENT_DPOP_BOUND_SQL).execute(pool).await?;
-  sqlx::raw_sql(RESOURCE_SERVERS_SQL).execute(pool).await?;
-  sqlx::raw_sql(
-    "ALTER TABLE oauth_clients ALTER COLUMN client_name DROP NOT NULL;
-     ALTER TABLE oauth_clients
-       ADD COLUMN client_name_enc bytea NULL,
-       ADD COLUMN contacts_enc bytea NULL,
-       ADD COLUMN request_uris_enc bytea NULL,
-       ADD COLUMN jwks_uri_enc bytea NULL,
-       ADD COLUMN software_id_enc bytea NULL,
-       ADD COLUMN tls_client_auth_subject_dn_enc bytea NULL,
-       ADD COLUMN tls_client_auth_cert_thumbprint_enc bytea NULL,
-       ADD COLUMN tls_client_auth_subject_dn_index text NULL,
-       ADD COLUMN tls_client_auth_cert_thumbprint_index text NULL;
-     CREATE UNIQUE INDEX ux_oauth_clients_tls_subject_dn_index
-       ON oauth_clients (tls_client_auth_subject_dn_index)
-       WHERE tls_client_auth_subject_dn_index IS NOT NULL;
-     CREATE UNIQUE INDEX ux_oauth_clients_tls_cert_thumbprint_index
-       ON oauth_clients (tls_client_auth_cert_thumbprint_index)
-       WHERE tls_client_auth_cert_thumbprint_index IS NOT NULL;",
-  )
-  .execute(pool)
-  .await?;
-  Ok(())
 }
 
 /// Test PII key ring for the encrypted client projection.
@@ -247,7 +206,6 @@ fn mtls_subject_dn_renders_rfc4514() -> TestResult {
 #[tokio::test]
 async fn mtls_registered_thumbprint_binds_cnf() -> TestResult {
   let pool = mtls_postgres().await?;
-  mtls_migrate(&pool).await?;
   insert_mtls_client(
     &pool,
     "mtls-self",
@@ -270,7 +228,6 @@ async fn mtls_registered_thumbprint_binds_cnf() -> TestResult {
 #[tokio::test]
 async fn mtls_pki_subject_dn_binds_cnf() -> TestResult {
   let pool = mtls_postgres().await?;
-  mtls_migrate(&pool).await?;
   insert_mtls_client(&pool, "mtls-pki", "tls_client_auth", Some(PKI_DN), None).await?;
   let client = client_repo::find_active_by_client_id(&pool, &test_keys()?, "mtls-pki")
     .await?
@@ -285,7 +242,6 @@ async fn mtls_pki_subject_dn_binds_cnf() -> TestResult {
 #[tokio::test]
 async fn mtls_unregistered_thumbprint_rejected_as_invalid_client() -> TestResult {
   let pool = mtls_postgres().await?;
-  mtls_migrate(&pool).await?;
   insert_mtls_client(
     &pool,
     "mtls-self",
@@ -308,7 +264,6 @@ async fn mtls_unregistered_thumbprint_rejected_as_invalid_client() -> TestResult
 #[tokio::test]
 async fn mtls_missing_cert_rejects_mtls_clients() -> TestResult {
   let pool = mtls_postgres().await?;
-  mtls_migrate(&pool).await?;
   let pinned = fixture_client("self_signed_tls_client_auth", None, Some(SELF_THUMBPRINT));
   let result = mtls::authenticate(&pool, &test_keys()?, &pinned, None).await;
   assert!(matches!(result, Err(MtlsError::MissingCertificate)));
@@ -326,7 +281,6 @@ async fn mtls_missing_cert_rejects_mtls_clients() -> TestResult {
 #[tokio::test]
 async fn mtls_cross_wire_certificate_rejected_for_other_client() -> TestResult {
   let pool = mtls_postgres().await?;
-  mtls_migrate(&pool).await?;
   let keys = test_keys()?;
   insert_mtls_client(
     &pool,
@@ -390,7 +344,6 @@ async fn mtls_cross_wire_certificate_rejected_for_other_client() -> TestResult {
 #[tokio::test]
 async fn mtls_auth_methods_not_interchangeable() -> TestResult {
   let pool = mtls_postgres().await?;
-  mtls_migrate(&pool).await?;
   let keys = test_keys()?;
   insert_mtls_client(
     &pool,
@@ -444,7 +397,6 @@ async fn mtls_auth_methods_not_interchangeable() -> TestResult {
 #[tokio::test]
 async fn mtls_expired_certificate_never_binds_cnf() -> TestResult {
   let pool = mtls_postgres().await?;
-  mtls_migrate(&pool).await?;
   let keys = test_keys()?;
   let expired = certs::cert_der(certs::CLIENT_EXPIRED_CERT_PEM)?;
   let expired_thumbprint = mtls::thumbprint_b64url(expired.as_ref());
@@ -498,7 +450,6 @@ async fn mtls_expired_certificate_never_binds_cnf() -> TestResult {
 #[tokio::test]
 async fn mtls_subject_dn_select() -> TestResult {
   let pool = mtls_postgres().await?;
-  mtls_migrate(&pool).await?;
   let keys = test_keys()?;
   client_repo::insert(
     &pool,

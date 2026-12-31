@@ -124,7 +124,7 @@ async fn cli_user_create_and_lookup() -> Result<(), TestError> {
   user::create(&context, &email, false, PASSWORD).await?;
 
   // The lookup resolves through the encrypted repository (blind index); the
-  // plaintext `email` column may be NULL, so only the sealed row proves it.
+  // legacy plaintext `email` column was dropped by the contract migration.
   let id = user::find_user_id(&context, &email).await?;
   let record = user_repo::find_by_email(context.pool(), &context.config().keys, &email)
     .await?
@@ -575,15 +575,13 @@ async fn config_sync_redirects() -> Result<(), TestError> {
   assert_eq!(first.redirects_created, 1);
   assert_eq!(first.redirects_updated, 0);
 
-  // Encrypt-only at rest: plaintext blank, ciphertext + blind index present.
+  // Encrypt-only at rest: ciphertext + blind index present.
   let id = redirect::find_redirect_id(&context, &uri, "authorize").await?;
-  let stored = sqlx::query(
-    "SELECT uri, uri_enc, uri_index, description, enabled FROM redirect_uris WHERE id = $1",
-  )
-  .bind(id)
-  .fetch_one(context.pool())
-  .await?;
-  assert!(stored.try_get::<Option<String>, _>("uri")?.is_none());
+  let stored =
+    sqlx::query("SELECT uri_enc, uri_index, description, enabled FROM redirect_uris WHERE id = $1")
+      .bind(id)
+      .fetch_one(context.pool())
+      .await?;
   assert!(stored.try_get::<Option<Vec<u8>>, _>("uri_enc")?.is_some());
   assert!(stored.try_get::<Option<String>, _>("uri_index")?.is_some());
   assert_eq!(stored.try_get::<String, _>("description")?, "synced");
@@ -592,57 +590,12 @@ async fn config_sync_redirects() -> Result<(), TestError> {
   // A second identical apply changes nothing.
   let second = super::sync::apply(&context, &file).await?;
   assert!(second.is_noop(), "second sync must be a no-op: {second}");
-
-  // A legacy plaintext-only row is invisible to the encrypt-only sync: sync
-  // creates a separate sealed row and leaves the legacy row untouched.
-  let legacy_uri = format!("https://legacy-{}.example.test/cb", uuid::Uuid::new_v4());
-  let legacy_id = uuid::Uuid::new_v4();
-  sqlx::query(
-    "INSERT INTO redirect_uris (id, uri, kind, description, enabled, created_at, updated_at) \
-     VALUES ($1, $2, 'authorize', 'legacy', false, now(), now())",
-  )
-  .bind(legacy_id)
-  .bind(&legacy_uri)
-  .execute(context.pool())
-  .await?;
-  let adopt = SyncFile {
-    redirect_uris: vec![RedirectEntry {
-      uri: legacy_uri.clone(),
-      kind: "authorize".to_owned(),
-      description: Some("declared".to_owned()),
-      enabled: true,
-    }],
-    ..SyncFile::default()
-  };
-  let third = super::sync::apply(&context, &adopt).await?;
-  assert_eq!(third.redirects_created, 1);
-  assert_eq!(third.redirects_updated, 0);
-  let sealed_id = redirect::find_redirect_id(&context, &legacy_uri, "authorize").await?;
-  assert_ne!(sealed_id, legacy_id);
-  let stored = sqlx::query(
-    "SELECT uri, uri_enc, uri_index, description, enabled FROM redirect_uris WHERE id = $1",
-  )
-  .bind(sealed_id)
-  .fetch_one(context.pool())
-  .await?;
-  assert!(stored.try_get::<Option<String>, _>("uri")?.is_none());
-  assert!(stored.try_get::<Option<Vec<u8>>, _>("uri_enc")?.is_some());
-  assert!(stored.try_get::<Option<String>, _>("uri_index")?.is_some());
-  assert_eq!(stored.try_get::<String, _>("description")?, "declared");
-  assert!(stored.try_get::<bool, _>("enabled")?);
-  let legacy_plain: Option<String> =
-    sqlx::query_scalar("SELECT uri FROM redirect_uris WHERE id = $1")
-      .bind(legacy_id)
-      .fetch_one(context.pool())
-      .await?;
-  assert_eq!(legacy_plain.as_deref(), Some(legacy_uri.as_str()));
   Ok(())
 }
 
 /// The CLI upsert/list/enable/disable/attach/detach round-trip through
-/// ciphertext: a sealed row is idempotent, a legacy plaintext-only row is not
-/// matched, deleting an attached URI disables instead of deleting, and an
-/// unknown URI is a clean not-found.
+/// ciphertext: a sealed row is idempotent, deleting an attached URI disables
+/// instead of deleting, and an unknown URI is a clean not-found.
 #[tokio::test]
 async fn cli_redirect_upsert_and_attach() -> Result<(), TestError> {
   let (_harness, context) = test_support::context().await?;
@@ -659,13 +612,11 @@ async fn cli_redirect_upsert_and_attach() -> Result<(), TestError> {
   )
   .await?;
   let id = redirect::find_redirect_id(&context, &uri, "authorize").await?;
-  let stored = sqlx::query(
-    "SELECT uri, uri_enc, uri_index, description, enabled FROM redirect_uris WHERE id = $1",
-  )
-  .bind(id)
-  .fetch_one(context.pool())
-  .await?;
-  assert!(stored.try_get::<Option<String>, _>("uri")?.is_none());
+  let stored =
+    sqlx::query("SELECT uri_enc, uri_index, description, enabled FROM redirect_uris WHERE id = $1")
+      .bind(id)
+      .fetch_one(context.pool())
+      .await?;
   assert!(stored.try_get::<Option<Vec<u8>>, _>("uri_enc")?.is_some());
   assert!(stored.try_get::<Option<String>, _>("uri_index")?.is_some());
 
@@ -704,46 +655,6 @@ async fn cli_redirect_upsert_and_attach() -> Result<(), TestError> {
     },
   )
   .await?;
-
-  // A legacy plaintext-only row is invisible: lookup misses and create makes
-  // a new sealed row instead of adopting the legacy row.
-  let legacy_uri = format!("https://legacy-{}.example.test/cb", uuid::Uuid::new_v4());
-  let legacy_id = uuid::Uuid::new_v4();
-  sqlx::query(
-    "INSERT INTO redirect_uris (id, uri, kind, description, created_at, updated_at) \
-     VALUES ($1, $2, 'authorize', 'legacy', now(), now())",
-  )
-  .bind(legacy_id)
-  .bind(&legacy_uri)
-  .execute(context.pool())
-  .await?;
-  assert!(matches!(
-    redirect::find_redirect_id(&context, &legacy_uri, "authorize").await,
-    Err(super::context::CliError::NotFound(_))
-  ));
-  redirect::run_uri(
-    &context,
-    RedirectUriCommand::Create {
-      uri: legacy_uri.clone(),
-      kind: "authorize".to_owned(),
-      description: Some("sealed".to_owned()),
-    },
-  )
-  .await?;
-  let sealed_id = redirect::find_redirect_id(&context, &legacy_uri, "authorize").await?;
-  assert_ne!(sealed_id, legacy_id);
-  let sealed: Option<Vec<u8>> =
-    sqlx::query_scalar("SELECT uri_enc FROM redirect_uris WHERE id = $1")
-      .bind(sealed_id)
-      .fetch_one(context.pool())
-      .await?;
-  assert!(sealed.is_some(), "new row must carry ciphertext");
-  let legacy_plain: Option<String> =
-    sqlx::query_scalar("SELECT uri FROM redirect_uris WHERE id = $1")
-      .bind(legacy_id)
-      .fetch_one(context.pool())
-      .await?;
-  assert_eq!(legacy_plain.as_deref(), Some(legacy_uri.as_str()));
 
   // Attach through the CLI; then delete disables instead of deleting.
   let client_id = format!("client-{}", uuid::Uuid::new_v4().simple());

@@ -7,8 +7,8 @@
 //! Email is stored sealed (`email_enc`, AES-256-GCM under the PII key chain)
 //! and looked up through a keyed blind index (`email_index`, newest-first
 //! candidates so retained keys keep matching after a rotation). Reads match
-//! only the blind index; the legacy plaintext `email` column is never read or
-//! written by the runtime.
+//! only the blind index; the legacy plaintext `email` column was dropped by
+//! the contract migration.
 //!
 //! The repository never returns [`password_hash`]: [`UserRecord`] omits it and
 //! [`verify_password`] reads it only long enough to run the constant-time
@@ -24,6 +24,7 @@ use std::fmt;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use super::map_pii_decode;
 use crate::{
   crypto::{
     field::{blind_index_active, blind_index_candidates, open_text, seal_text},
@@ -99,9 +100,10 @@ pub fn normalize_email(email: &str) -> String {
 /// Provision a user, normalizing the email and stamping timestamps.
 ///
 /// The canonical email is sealed into `email_enc` and indexed in
-/// `email_index`; the legacy plaintext `email` column is left NULL. An
-/// existence check on the blind index runs before INSERT so a duplicate maps
-/// to [`AppError::DuplicateEmail`] before the partial unique index fires.
+/// `email_index`; the legacy plaintext `email` column was dropped by the
+/// contract migration. An existence check on the blind index runs before
+/// INSERT so a duplicate maps to [`AppError::DuplicateEmail`] before the
+/// partial unique index fires.
 ///
 /// `password_changed_at` is set when the account is created ready-to-use and
 /// left `NULL` when the account must change its password first.
@@ -147,10 +149,11 @@ pub async fn create_user(
     new_user.must_change_password,
   )
   .fetch_one(pool)
-  .await?;
+  .await
+  .map_err(map_pii_decode)?;
   Ok(UserRecord {
     id: row.id,
-    email: decrypt_stored_email(keys, row.email_enc.as_deref())?,
+    email: decrypt_stored_email(keys, &row.email_enc)?,
     is_admin: row.is_admin,
     must_change_password: row.must_change_password,
     disabled: row.disabled,
@@ -161,8 +164,7 @@ pub async fn create_user(
 
 /// Find a user by email (case-insensitive); `None` when absent.
 ///
-/// Matches only the blind-index candidates; legacy plaintext-only rows are
-/// invisible to the encrypt-only runtime.
+/// Matches only the blind-index candidates; there is no plaintext fallback.
 ///
 /// # Errors
 /// Returns [`AppError::PiiDecrypt`] when the matched row's ciphertext fails
@@ -182,10 +184,11 @@ pub async fn find_by_email(
     &candidates,
   )
   .fetch_optional(pool)
-  .await?;
+  .await
+  .map_err(map_pii_decode)?;
   row
     .map(|row| {
-      decrypt_stored_email(keys, row.email_enc.as_deref()).map(|email| UserRecord {
+      decrypt_stored_email(keys, &row.email_enc).map(|email| UserRecord {
         id: row.id,
         email,
         is_admin: row.is_admin,
@@ -327,12 +330,12 @@ pub async fn verify_password(
     &candidates,
   )
   .fetch_optional(pool)
-  .await?;
+  .await
+  .map_err(map_pii_decode)?;
   let Some(row) = row else {
     return Ok(PasswordVerdict::Unknown);
   };
-  let blob = row.email_enc.as_deref().ok_or(AppError::PiiDecrypt)?;
-  open_text(keys, blob).map_err(|_| AppError::PiiDecrypt)?;
+  open_text(keys, &row.email_enc).map_err(|_| AppError::PiiDecrypt)?;
   if row.disabled {
     return Ok(PasswordVerdict::Disabled);
   }
@@ -342,15 +345,14 @@ pub async fn verify_password(
   }
 }
 
-/// Open the stored email ciphertext. A missing or unopenable blob fails
-/// closed with [`AppError::PiiDecrypt`]; there is no plaintext fallback.
+/// Open the stored email ciphertext. An unopenable blob fails closed with
+/// [`AppError::PiiDecrypt`]; there is no plaintext fallback. A NULL `email_enc`
+/// is mapped to [`AppError::PiiDecrypt`] at the query boundary.
 ///
 /// # Errors
-/// Returns [`AppError::PiiDecrypt`] when `email_enc` is absent or fails to
-/// open.
-fn decrypt_stored_email(keys: &KeyRing, enc: Option<&[u8]>) -> Result<String, AppError> {
-  let blob = enc.ok_or(AppError::PiiDecrypt)?;
-  open_text(keys, blob).map_err(|_| AppError::PiiDecrypt)
+/// Returns [`AppError::PiiDecrypt`] when `email_enc` fails to open.
+fn decrypt_stored_email(keys: &KeyRing, enc: &[u8]) -> Result<String, AppError> {
+  open_text(keys, enc).map_err(|_| AppError::PiiDecrypt)
 }
 
 mod totp;

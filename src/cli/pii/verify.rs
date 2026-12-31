@@ -1,15 +1,16 @@
-//! `pii verify`: cutover and structural checks over sealed PII.
+//! `pii verify`: structural checks over sealed PII.
 //!
-//! The checks are (1) any plaintext PII column still non-NULL, (2) any `_enc`
-//! (including `users.totp_secret_enc`) that fails to open under a retained key,
-//! (3) any TOTP blob still below v3, (4) any sealed indexed row with a
-//! mismatched `_index`, (5) any row missing a required encrypted field or
-//! required blind index, and (6) any unpaired mTLS `_enc`/`_index` field. Index
-//! comparison recomputes the canonical value per column (`normalize_email` for
-//! `email_enc`, the exact string for `uri_enc` and the two mTLS identities) and
-//! accepts a match against `blind_index_candidates` under any retained key,
-//! since during a rotation window a row may legitimately carry an index under
-//! the previous key. Only counts are reported, never values or key material.
+//! The checks are (1) any `_enc` (including `users.totp_secret_enc`) that
+//! fails to open under a retained key, (2) any TOTP blob still below v3,
+//! (3) any sealed indexed row with a mismatched `_index`, and (4) any unpaired
+//! mTLS `_enc`/`_index` field. Required-field presence and NOT NULL are
+//! enforced by the contracted schema, so verify no longer counts plaintext or
+//! missing values. Index comparison recomputes the canonical value per column
+//! (`normalize_email` for `email_enc`, the exact string for `uri_enc` and the
+//! two mTLS identities) and accepts a match against
+//! `blind_index_candidates` under any retained key, since during a rotation
+//! window a row may legitimately carry an index under the previous key. Only
+//! counts are reported, never values or key material.
 
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
@@ -24,7 +25,7 @@ use crate::keys::KeyRing;
 /// Rows scanned per verification batch.
 const BATCH_SIZE: usize = 500;
 
-/// Run every cutover and structural check, reporting counts for each.
+/// Run every structural check, reporting counts for each.
 ///
 /// A dirty report is still `Ok` here; the caller maps it to a non-zero exit
 /// via `ensure_clean`.
@@ -33,7 +34,6 @@ const BATCH_SIZE: usize = 500;
 /// Returns [`CliError::Database`] for PostgreSQL failures.
 pub(super) async fn verify_with(pool: &PgPool, keys: &KeyRing) -> Result<VerifyReport, CliError> {
   let mut report = VerifyReport::default();
-  count_plaintext(pool, &mut report).await?;
   count_totp_below_v3(pool, &mut report).await?;
   scan_users(pool, keys, &mut report).await?;
   scan_clients(pool, keys, &mut report).await?;
@@ -41,32 +41,7 @@ pub(super) async fn verify_with(pool: &PgPool, keys: &KeyRing) -> Result<VerifyR
   Ok(report)
 }
 
-/// Check (1): rows with any blanked plaintext PII column still non-NULL.
-async fn count_plaintext(pool: &PgPool, report: &mut VerifyReport) -> Result<(), CliError> {
-  let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE email IS NOT NULL")
-    .fetch_one(pool)
-    .await?;
-  let clients: i64 = sqlx::query_scalar(
-    "SELECT COUNT(*) FROM oauth_clients \
-     WHERE client_name IS NOT NULL OR contacts IS NOT NULL OR request_uris IS NOT NULL \
-       OR jwks_uri IS NOT NULL OR software_id IS NOT NULL \
-       OR tls_client_auth_subject_dn IS NOT NULL OR tls_client_auth_cert_thumbprint IS NOT NULL",
-  )
-  .fetch_one(pool)
-  .await?;
-  let redirects: i64 =
-    sqlx::query_scalar("SELECT COUNT(*) FROM redirect_uris WHERE uri IS NOT NULL")
-      .fetch_one(pool)
-      .await?;
-  report.plaintext = report
-    .plaintext
-    .saturating_add(count_to_u64(users)?)
-    .saturating_add(count_to_u64(clients)?)
-    .saturating_add(count_to_u64(redirects)?);
-  Ok(())
-}
-
-/// Check (3): TOTP blobs still below the v3 envelope format (pure SQL on the
+/// Check (2): TOTP blobs still below the v3 envelope format (pure SQL on the
 /// version byte; short blobs count as below-v3, fail-closed).
 async fn count_totp_below_v3(pool: &PgPool, report: &mut VerifyReport) -> Result<(), CliError> {
   let below: i64 = sqlx::query_scalar(
@@ -79,8 +54,8 @@ async fn count_totp_below_v3(pool: &PgPool, report: &mut VerifyReport) -> Result
   Ok(())
 }
 
-/// Checks (2), (4), and (5) over every `users` row: `email_enc` is present and
-/// opens, `email_index` is present and matches a retained-key candidate for the
+/// Checks (1) and (3) over every `users` row: `email_enc` opens under a
+/// retained key, `email_index` matches a retained-key candidate for the
 /// canonical email, and every TOTP blob opens under a retained TOTP key.
 async fn scan_users(
   pool: &PgPool,
@@ -106,12 +81,6 @@ async fn scan_users(
       let email_enc: Option<Vec<u8>> = row.try_get("email_enc")?;
       let email_index: Option<String> = row.try_get("email_index")?;
       let totp: Option<Vec<u8>> = row.try_get("totp_secret_enc")?;
-      if email_enc.is_none() {
-        report.missing_encrypted = report.missing_encrypted.saturating_add(1);
-      }
-      if email_index.is_none() {
-        report.missing_index = report.missing_index.saturating_add(1);
-      }
       if let Some(blob) = email_enc {
         match open_text(keys, &blob) {
           Ok(plain) => {
@@ -140,10 +109,10 @@ async fn scan_users(
   Ok(())
 }
 
-/// Checks (2), (4), (5), and (6) over every `oauth_clients` row: required
-/// `client_name_enc` is present and opens, optional `_enc` values open, mTLS
-/// `_enc`/`_index` fields are paired, and paired mTLS indexes match a
-/// retained-key candidate for the exact stored string.
+/// Checks (1), (3), and (4) over every `oauth_clients` row: `client_name_enc`
+/// and optional `_enc` values open, mTLS `_enc`/`_index` fields are paired,
+/// and paired mTLS indexes match a retained-key candidate for the exact stored
+/// string.
 async fn scan_clients(
   pool: &PgPool,
   keys: &KeyRing,
@@ -167,12 +136,7 @@ async fn scan_clients(
     let fetched = rows.len();
     for row in &rows {
       let id: Uuid = row.try_get("id")?;
-      let name_enc: Option<Vec<u8>> = row.try_get("client_name_enc")?;
-      if name_enc.is_none() {
-        report.missing_encrypted = report.missing_encrypted.saturating_add(1);
-      } else {
-        check_text(keys, name_enc, report);
-      }
+      check_text(keys, row.try_get("client_name_enc")?, report);
       check_json(keys, row.try_get("contacts_enc")?, report);
       check_json(keys, row.try_get("request_uris_enc")?, report);
       check_text(keys, row.try_get("jwks_uri_enc")?, report);
@@ -241,9 +205,8 @@ fn check_json(keys: &KeyRing, blob: Option<Vec<u8>>, report: &mut VerifyReport) 
   }
 }
 
-/// Checks (2), (4), and (5) over every `redirect_uris` row: required `uri_enc`
-/// and `uri_index` are present, `uri_enc` opens, and the index matches a
-/// retained-key candidate for the exact stored string.
+/// Checks (1) and (3) over every `redirect_uris` row: `uri_enc` opens and the
+/// index matches a retained-key candidate for the exact stored string.
 async fn scan_redirects(
   pool: &PgPool,
   keys: &KeyRing,
@@ -267,12 +230,6 @@ async fn scan_redirects(
       let id: Uuid = row.try_get("id")?;
       let blob: Option<Vec<u8>> = row.try_get("uri_enc")?;
       let index: Option<String> = row.try_get("uri_index")?;
-      if blob.is_none() {
-        report.missing_encrypted = report.missing_encrypted.saturating_add(1);
-      }
-      if index.is_none() {
-        report.missing_index = report.missing_index.saturating_add(1);
-      }
       if let Some(blob) = blob {
         match open_text(keys, &blob) {
           Ok(plain) => {

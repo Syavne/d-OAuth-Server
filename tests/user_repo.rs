@@ -366,23 +366,19 @@ async fn user_repo_encrypt_only_write_no_plaintext_column() -> TestResult {
     user_repo::create_user(&pool, &keys, &new_user(&email, "pw-one", false, false)?).await?;
   assert_eq!(created.email, email);
 
-  let row: (Option<String>, Option<Vec<u8>>, Option<String>) =
-    sqlx::query_as("SELECT email::text, email_enc, email_index FROM users WHERE id = $1")
+  let row: (Option<Vec<u8>>, Option<String>) =
+    sqlx::query_as("SELECT email_enc, email_index FROM users WHERE id = $1")
       .bind(created.id)
       .fetch_one(&pool)
       .await?;
-  assert!(
-    row.0.is_none(),
-    "plaintext email must be NULL in encrypt-only mode"
-  );
-  let enc = row.1.ok_or("email_enc must be populated")?;
+  let enc = row.0.ok_or("email_enc must be populated")?;
   assert!(
     !enc
       .windows(email.len())
       .any(|window| window == email.as_bytes()),
     "stored bytes must not contain the plaintext email"
   );
-  row.2.ok_or("email_index must be populated")?;
+  row.1.ok_or("email_index must be populated")?;
 
   let found = user_repo::find_by_email(&pool, &keys, &email.to_uppercase())
     .await?
@@ -417,83 +413,6 @@ async fn user_repo_find_by_email_case_insensitive() -> TestResult {
     user_repo::find_by_email(&pool, &keys, &unique_email("missing"))
       .await?
       .is_none()
-  );
-  Ok(())
-}
-
-/// A legacy plaintext-only row is invisible to the encrypt-only runtime.
-#[tokio::test]
-async fn user_repo_ignores_legacy_plaintext_row() -> TestResult {
-  let pool = postgres_pool().await?;
-  let keys = test_ring()?;
-  let email = unique_email("legacy");
-  let hash = hash_secret("legacy-pw", &fast_params()?)?;
-
-  sqlx::query(
-    "INSERT INTO users (id, email, password_hash, is_admin, must_change_password,
-                        password_changed_at, created_at, updated_at)
-     VALUES ($1, $2::text::citext, $3, false, false, now(), now(), now())",
-  )
-  .bind(uuid::Uuid::new_v4())
-  .bind(&email)
-  .bind(&hash)
-  .execute(&pool)
-  .await?;
-
-  assert!(
-    user_repo::find_by_email(&pool, &keys, &email.to_uppercase())
-      .await?
-      .is_none(),
-    "encrypt-only lookup must not fall back to legacy plaintext"
-  );
-  assert_eq!(
-    user_repo::verify_password(&pool, &keys, &email, "legacy-pw").await?,
-    PasswordVerdict::Unknown,
-    "encrypt-only password verification must not fall back to legacy plaintext"
-  );
-  Ok(())
-}
-
-/// A legacy plaintext-only row neither blocks nor shadows a new encrypted row.
-#[tokio::test]
-async fn user_repo_ignores_legacy_plaintext_duplicate() -> TestResult {
-  let pool = postgres_pool().await?;
-  let keys = test_ring()?;
-  let email = unique_email("legacy-dup");
-  let hash = hash_secret("legacy-pw", &fast_params()?)?;
-  let legacy_id = uuid::Uuid::new_v4();
-
-  sqlx::query(
-    "INSERT INTO users (id, email, password_hash, is_admin, must_change_password,
-                        password_changed_at, created_at, updated_at)
-     VALUES ($1, $2::text::citext, $3, false, false, now(), now(), now())",
-  )
-  .bind(legacy_id)
-  .bind(&email)
-  .bind(&hash)
-  .execute(&pool)
-  .await?;
-
-  let created = user_repo::create_user(
-    &pool,
-    &keys,
-    &new_user(&email.to_uppercase(), "pw-two", false, false)?,
-  )
-  .await?;
-  assert_ne!(created.id, legacy_id);
-  let found = user_repo::find_by_email(&pool, &keys, &email)
-    .await?
-    .ok_or("new encrypted row must be found")?;
-  assert_eq!(found.id, created.id);
-  let legacy_still_plain: Option<String> =
-    sqlx::query_scalar("SELECT email::text FROM users WHERE id = $1")
-      .bind(legacy_id)
-      .fetch_one(&pool)
-      .await?;
-  assert_eq!(
-    legacy_still_plain.as_deref(),
-    Some(email.as_str()),
-    "encrypt-only writer must not touch the legacy row"
   );
   Ok(())
 }

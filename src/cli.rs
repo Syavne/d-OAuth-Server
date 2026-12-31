@@ -120,7 +120,7 @@ pub enum Command {
     #[command(subcommand)]
     command: TotpCommand,
   },
-  /// Backfill and verify sealed PII (migration-role DSN; counts only).
+  /// Verify and rotate sealed PII (migration-role DSN; counts only).
   Pii {
     /// PII subcommand.
     #[command(subcommand)]
@@ -407,11 +407,7 @@ pub enum TotpCommand {
 /// `pii` subcommands.
 #[derive(Debug, Subcommand)]
 pub enum PiiCommand {
-  /// Seal remaining plaintext PII and upgrade TOTP blobs to v3. Run only
-  /// with the app tier scaled to zero.
-  Backfill,
-  /// Report the cutover and structural checks; exits non-zero when any is
-  /// dirty.
+  /// Report the structural checks; exits non-zero when any is dirty.
   Verify,
   /// Re-encrypt sealed PII under the active key and recompute blind indexes.
   /// Run under a write freeze with the previous key retained; idempotent.
@@ -606,10 +602,6 @@ async fn run_totp(context: &context::Context, command: TotpCommand) -> Result<()
 
 async fn run_pii(context: &context::Context, command: PiiCommand) -> Result<(), CliError> {
   match command {
-    PiiCommand::Backfill => {
-      pii::backfill(context).await?;
-      Ok(())
-    }
     PiiCommand::Verify => {
       pii::verify(context).await?;
       Ok(())

@@ -139,7 +139,33 @@ pub async fn migrate(pool: &PgPool, sql: &'static str) -> Result<(), TestError> 
   Ok(())
 }
 
-/// Insert one `oauth_clients` row, returning the raw driver error (if any).
+/// Version of the contract migration that drops the legacy plaintext columns.
+pub const PII_CONTRACT_VERSION: i64 = 1_791_590_400;
+
+/// The six migrations applied before the PII contract drop, in version order.
+/// `pre_contract_db` applies exactly this set, stopping before the contract.
+pub const PRE_CONTRACT_MIGRATIONS: &[&str] = &[
+  include_str!("../../migrations/1791072000_oauth_clients.sql"),
+  include_str!("../../migrations/1791158400_users.sql"),
+  include_str!("../../migrations/1791244800_client_dpop_bound.sql"),
+  include_str!("../../migrations/1791331200_redirect_uri_kind.sql"),
+  include_str!("../../migrations/1791417600_pii_encryption.sql"),
+  include_str!("../../migrations/1791504000_resource_servers.sql"),
+];
+
+/// A fresh database on the shared server with exactly the six pre-contract
+/// migrations applied (the release-N schema, before the PII contract drops).
+pub async fn pre_contract_db() -> Result<PgPool, TestError> {
+  let pool = fresh_db(&pg_server_url()).await?;
+  for sql in PRE_CONTRACT_MIGRATIONS {
+    migrate(&pool, sql).await?;
+  }
+  Ok(pool)
+}
+
+/// Insert one contract-valid `oauth_clients` row (sealed name and mTLS
+/// ciphertext/index pairs; the legacy plaintext columns no longer exist),
+/// returning the raw driver error (if any).
 pub async fn insert_client(
   pool: &PgPool,
   id: uuid::Uuid,
@@ -149,18 +175,21 @@ pub async fn insert_client(
 ) -> Result<(), sqlx::Error> {
   sqlx::query(
     "INSERT INTO oauth_clients (
-       id, client_id, client_id_issued_at, client_name,
+       id, client_id, client_id_issued_at, client_name_enc,
        grant_types, response_types, scope, token_endpoint_auth_method,
-       tls_client_auth_subject_dn, tls_client_auth_cert_thumbprint,
+       tls_client_auth_subject_dn_enc, tls_client_auth_subject_dn_index,
+       tls_client_auth_cert_thumbprint_enc, tls_client_auth_cert_thumbprint_index,
        created_at, updated_at
      ) VALUES ($1, $2, now(), $3,
                ARRAY['client_credentials'], ARRAY['token'], 'api:read',
-               'client_secret_basic', $4, $5, now(), now())",
+               'client_secret_basic', $4, $5, $6, $7, now(), now())",
   )
   .bind(id)
   .bind(client_id)
-  .bind("Migration Test Client")
+  .bind(b"Migration Test Client".to_vec())
+  .bind(subject_dn.map(|value| value.as_bytes().to_vec()))
   .bind(subject_dn)
+  .bind(thumbprint.map(|value| value.as_bytes().to_vec()))
   .bind(thumbprint)
   .execute(pool)
   .await

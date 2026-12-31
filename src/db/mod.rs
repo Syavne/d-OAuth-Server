@@ -14,6 +14,26 @@ pub mod user_scope_repo;
 pub use client_repo::{Client, ClientMetadata, NewClient, TokenEndpointAuthMethod};
 pub use redirect_repo::{NewRedirectUri, RedirectKind, RedirectUri, UpsertOutcome};
 
+use crate::error::AppError;
+
+/// Map a SQLx row-decode failure caused by an unexpected NULL in a required
+/// PII ciphertext column to [`AppError::PiiDecrypt`].
+///
+/// The contract schema enforces `NOT NULL`, but a pre-contract or restored
+/// schema can still present a NULL required ciphertext; mapping it to the
+/// same fail-closed 503 as an unopenable blob keeps that path from becoming a
+/// 500 server error. Other SQLx failures keep their normal mapping.
+pub(crate) fn map_pii_decode(error: sqlx::Error) -> AppError {
+  if let sqlx::Error::ColumnDecode { source, .. } = &error
+    && source
+      .downcast_ref::<sqlx::error::UnexpectedNullError>()
+      .is_some()
+  {
+    return AppError::PiiDecrypt;
+  }
+  AppError::from(error)
+}
+
 /// Test-only scaffolding shared by the repository suites.
 ///
 /// Compose-first: the pool is built on the shared external Postgres started by

@@ -26,41 +26,30 @@ One row per registered client (RFC 7591 / RFC 7592).
 | `client_secret_hash` | `text` | Argon2id hash, never a raw secret. |
 | `client_secret_expires_at` | `timestamptz` | Optional expiry. |
 | `client_id_issued_at` | `timestamptz` | Issue time. |
-| `client_name` | `text` | Legacy plaintext display name. Nullable after the PII expansion migration; never read or written by the encrypt-only runtime, and blanked by the backfill. |
-| `client_name_enc` | `bytea` | Sealed display name (versioned AES-256-GCM). |
+| `client_name_enc` | `bytea` | Sealed display name (versioned AES-256-GCM); NOT NULL after the contract migration. |
 | `grant_types` | `text[]` | Registered grant types. |
 | `response_types` | `text[]` | Registered response types. |
 | `scope` | `text` | Registered scope string. |
 | `token_endpoint_auth_method` | `text` | One of the supported methods. |
 | `jwks` | `jsonb` | Optional inline JWKS. Public by design; never sealed. |
-| `jwks_uri` | `text` | Legacy plaintext JWKS URL; never read or written by the runtime, blanked by the backfill. |
-| `jwks_uri_enc` | `bytea` | Sealed JWKS URL. |
-| `tls_client_auth_subject_dn` | `text` | Legacy plaintext RFC 8705 subject DN binding; never read or written by the runtime, blanked by the backfill. |
-| `tls_client_auth_subject_dn_enc` | `bytea` | Sealed subject DN. |
-| `tls_client_auth_subject_dn_index` | `text` | Keyed blind index over the subject DN. |
-| `tls_client_auth_cert_thumbprint` | `text` | Legacy plaintext RFC 8705 `x5t#S256` binding; never read or written by the runtime, blanked by the backfill. |
-| `tls_client_auth_cert_thumbprint_enc` | `bytea` | Sealed certificate thumbprint. |
-| `tls_client_auth_cert_thumbprint_index` | `text` | Keyed blind index over the thumbprint. |
-| `request_uris` | `jsonb` | Legacy plaintext JAR request URIs; never read or written by the runtime, blanked by the backfill. |
-| `request_uris_enc` | `bytea` | Sealed request URIs (JSON ciphertext). |
-| `contacts` | `jsonb` | Legacy plaintext contacts; never read or written by the runtime, blanked by the backfill. |
-| `contacts_enc` | `bytea` | Sealed contacts (JSON ciphertext). |
-| `software_id` | `text` | Legacy plaintext software id; never read or written by the runtime, blanked by the backfill. |
-| `software_id_enc` | `bytea` | Sealed software id. |
+| `jwks_uri_enc` | `bytea` | Sealed JWKS URL; nullable. |
+| `tls_client_auth_subject_dn_enc` | `bytea` | Sealed subject DN; nullable, paired with its index. |
+| `tls_client_auth_subject_dn_index` | `text` | Keyed blind index over the subject DN; nullable, paired with its ciphertext. |
+| `tls_client_auth_cert_thumbprint_enc` | `bytea` | Sealed certificate thumbprint; nullable, paired with its index. |
+| `tls_client_auth_cert_thumbprint_index` | `text` | Keyed blind index over the thumbprint; nullable, paired with its ciphertext. |
+| `request_uris_enc` | `bytea` | Sealed request URIs (JSON ciphertext); nullable. |
+| `contacts_enc` | `bytea` | Sealed contacts (JSON ciphertext); nullable. |
+| `software_id_enc` | `bytea` | Sealed software id; nullable. |
 | `active` | `bool` | Soft disable, default true. |
 | `registration_access_token_hash` | `text` | Keyed hash of the RFC 7592 management token. |
 | `dpop_bound_access_tokens` | `bool` | Whether this client's tokens require DPoP proof (`migrations/1791244800_client_dpop_bound.sql`). |
 | `access_token_format` | `text` | `opaque` (default) or `jwt`, checked by `ck_oauth_clients_access_token_format`; `jwt` is honored only while JWT access tokens are enabled (`migrations/1791504000_resource_servers.sql`). Dynamic registration always inserts `opaque`; `client set-access-token-format` and `config sync` can change it. |
 | `created_at`, `updated_at` | `timestamptz` | Audit timestamps. |
 
-Four partial unique indexes enforce client-identity uniqueness. Two are on the
-legacy plaintext columns, kept inert once the backfill blanks them; two are on
-the new blind-index columns:
+Two partial unique indexes enforce client-identity uniqueness on the
+blind-index columns (the legacy plaintext indexes are dropped by the contract
+migration):
 
-- `ux_oauth_clients_tls_subject_dn` on `tls_client_auth_subject_dn` where it is
-  not null.
-- `ux_oauth_clients_tls_cert_thumbprint` on `tls_client_auth_cert_thumbprint`
-  where it is not null.
 - `ux_oauth_clients_tls_subject_dn_index` on `tls_client_auth_subject_dn_index`
   where it is not null.
 - `ux_oauth_clients_tls_cert_thumbprint_index` on
@@ -76,9 +65,8 @@ One row per resource owner.
 | Column | Type | Notes |
 | --- | --- | --- |
 | `id` | `uuid` | Primary key. |
-| `email` | `citext` | Legacy plaintext case-insensitive email-as-username, unique. Nullable after the PII expansion migration; never read or written by the encrypt-only runtime, and blanked by the backfill. |
-| `email_enc` | `bytea` | Sealed email (versioned AES-256-GCM). |
-| `email_index` | `text` | Keyed blind index over the normalized email. |
+| `email_enc` | `bytea` | Sealed email (versioned AES-256-GCM); NOT NULL after the contract migration. |
+| `email_index` | `text` | Keyed blind index over the normalized email; NOT NULL after the contract migration. |
 | `password_hash` | `text` | Argon2id PHC string. |
 | `totp_secret_enc` | `bytea` | AES-256-GCM encrypted TOTP secret, never plaintext. |
 | `totp_enabled` | `bool` | Default false. |
@@ -89,9 +77,9 @@ One row per resource owner.
 | `disabled` | `bool` | Default false. Introspection and refresh re-check this flag on every use via the subject account-status lookup: a disabled subject is inactive / `invalid_grant`, while an empty or unknown subject stays live; a datastore failure propagates and never reports active. |
 | `created_at`, `updated_at` | `timestamptz` | Audit timestamps. |
 
-`ux_users_email_index` is a partial unique index on `email_index` where it is
-not null; the legacy `ux_users_email UNIQUE (email)` constraint is kept and goes
-inert once every `email` is NULL.
+`ux_users_email_index` is a partial unique index on `email_index`
+(`WHERE email_index IS NOT NULL`); the legacy `ux_users_email UNIQUE (email)`
+constraint and the `email` column are dropped by the contract migration.
 
 There are deliberately no failed-login or lockout columns. Those counters are
 security-ephemeral and live in Redis.
@@ -125,15 +113,14 @@ Composite primary key `(user_id, scope_name)`.
 
 ### redirect_uris
 
-The runtime-managed redirect-URI catalog. `uri` is stored normalized-exact and
-is unique per `(uri, kind)`.
+The runtime-managed redirect-URI catalog. The normalized-exact URI is stored
+sealed in `uri_enc` and indexed by `uri_index`, unique per `(uri_index, kind)`.
 
 | Column | Type | Notes |
 | --- | --- | --- |
 | `id` | `uuid` | Primary key. |
-| `uri` | `text` | Legacy plaintext URI unique per `kind`. Nullable after the PII expansion migration; never read or written by the encrypt-only runtime, and blanked by the backfill. |
-| `uri_enc` | `bytea` | Sealed URI (versioned AES-256-GCM). |
-| `uri_index` | `text` | Keyed blind index over the URI, per `kind`. |
+| `uri_enc` | `bytea` | Sealed URI (versioned AES-256-GCM); NOT NULL after the contract migration. |
+| `uri_index` | `text` | Keyed blind index over the URI, per `kind`; NOT NULL after the contract migration. |
 | `kind` | `text` | `authorize` (default) or `post_logout`. |
 | `enabled` | `bool` | Default true. |
 | `description` | `text` | Default empty. |
@@ -141,9 +128,9 @@ is unique per `(uri, kind)`.
 | `created_at`, `updated_at` | `timestamptz` | Audit timestamps. |
 
 `ux_redirect_uris_uri_index_kind` is a partial unique index on
-`(uri_index, kind)` where `uri_index` is not null; the legacy
-`ux_redirect_uris_uri_kind UNIQUE (uri, kind)` constraint is kept and goes inert
-once every `uri` is NULL. `ck_redirect_uris_kind` is a
+`(uri_index, kind)` (`WHERE uri_index IS NOT NULL`); the legacy
+`ux_redirect_uris_uri_kind UNIQUE (uri, kind)` constraint and the `uri` column
+are dropped by the contract migration. `ck_redirect_uris_kind` is a
 `CHECK (kind IN ('authorize', 'post_logout'))` constraint that keeps the column
 to those two values.
 
@@ -189,21 +176,22 @@ grants or audience column here.
 
 ## The citext extension
 
-The `users` migration runs `CREATE EXTENSION IF NOT EXISTS citext`. This makes
-email comparison case-insensitive, so `A@x.com` and `a@x.com` collide and there
-is one account per email regardless of case. Installing `citext` requires
-superuser or trusted-extension privileges, so the migration role must have
-them, or an operator must install the extension out of band before migrating.
+The `users` migration runs `CREATE EXTENSION IF NOT EXISTS citext`. The
+contract release drops the plaintext `users.email` column but deliberately keeps
+the `citext` extension installed, so an existing database needs no extension
+install or drop. Installing `citext` requires superuser or trusted-extension
+privileges, so the migration role must have them, or an operator must install
+the extension out of band before migrating.
 
 ## PII encryption at rest
 
-The plaintext identifier columns stay in the schema for one more release, but
-the runtime is encrypt-only: it writes only the `_enc`/`_index` columns and
-never reads or writes the legacy plaintext columns. The PII migration only adds
-the `_enc`/`_index` columns and drops `NOT NULL`; it blanks nothing.
-`pii backfill` seals any remaining legacy rows and nulls the plaintext columns,
-and the legacy columns stay only until the contract release drops them. The
-live values move into two parallel columns per field:
+The runtime is encrypt-only: it writes and reads only the `_enc`/`_index`
+columns. The legacy plaintext identifier columns were retired in two releases:
+the expansion migration `migrations/1791417600_pii_encryption.sql` added the
+`_enc`/`_index` columns and dropped `NOT NULL`, and the contract migration
+`migrations/1791590400_pii_contract.sql` dropped the legacy plaintext columns
+and their constraints/indexes and made the required encrypted/indexed columns
+`NOT NULL`. The live values live in two columns per field:
 
 - **`_enc` (`bytea`)** holds a versioned AES-256-GCM blob with the framing
   `version(1)=1 || kid_len(1) || kid || nonce(12) || ciphertext+tag`: the format
@@ -241,10 +229,11 @@ zero) while `pii rotate` re-encrypts and recomputes every index; see
 - `serve` never migrates. Startup only reads the schema. Readiness returns 503
   until every embedded migration version is present in `_sqlx_migrations`.
 - A checksum mismatch or a dirty migration fails fast rather than guessing.
-- Each file is deterministic with no down path. There is no rollback and no
-  `DROP TABLE` or `DROP COLUMN`; the release only adds columns, apart from
-  dropping the legacy `ux_redirect_uris_uri` constraint and the `NOT NULL`s on
-  the plaintext columns the backfill blanks.
+- Each file is deterministic with no down path. There is no rollback: the
+  lifecycle is expand-then-contract across releases, and
+  `migrations/1791590400_pii_contract.sql` deliberately drops the legacy
+  plaintext columns, constraints, and indexes after its same-transaction
+  preflight proves no dirty row remains.
 
 In a cluster, run migrations from a dedicated Job, never from every replica.
 
@@ -264,29 +253,35 @@ The PII encryption rollout follows this lifecycle exactly:
 
 1. **Expand.** Apply `migrations/1791417600_pii_encryption.sql` with the PII key
    configured. It adds the `_enc`/`_index` columns and their partial unique
-   indexes and drops `NOT NULL` on the plaintext columns the backfill blanks.
-2. **Scale-to-zero backfill.** Scale the app tier to zero, so no write can
-   interleave with the one-shot backfill.
-3. **Backfill.** Run `pii backfill` to seal every remaining plaintext value,
-   blank the plaintext columns, and upgrade TOTP blobs to v3.
-4. **Verify and deploy.** Run `pii verify`; it must exit 0 (including the
-   structural checks for required encrypted fields, required blind indexes, and
-   paired mTLS fields). Deploy this encrypt-only release: it rejects the legacy
-   dual-write switch at config load with `ConfigError::PiiDualWriteUnsupported`
-   and its startup guard fails closed (readiness `503`) if any blanked plaintext
-   PII column still holds a value.
-5. **Contract (later release).** Dropping the now-inert plaintext columns and
-   legacy constraints is a deliberate follow-up release, not part of this
-   change. This release renames no column and drops no table or column, though
-   it does drop the legacy `ux_redirect_uris_uri` constraint and the `NOT NULL`s
-   on the plaintext columns the backfill blanks.
+   indexes and drops `NOT NULL` on the plaintext columns.
+2. **Release N: backfill and verify.** With the app tier quiesced, release N
+   sealed every remaining plaintext value, nulled the plaintext columns, and
+   upgraded TOTP blobs to v3; its `pii verify` had to exit 0 and its encrypt-only
+   runtime rejected the legacy dual-write switch with
+   `ConfigError::PiiDualWriteUnsupported`.
+3. **Release N+1 prerequisite.** Deploy release N everywhere and confirm
+   `d-oauth-server pii verify` exits 0 on every database before the contract
+   cutover.
+4. **Contract.** Scale the app tier to zero and run
+   `d-oauth-server pii verify && d-oauth-server migrate`.
+   `migrations/1791590400_pii_contract.sql` first takes
+   `ACCESS EXCLUSIVE` on `users`, `oauth_clients`, and `redirect_uris`, then
+   raises on any legacy plaintext row, missing required encrypted value or
+   blind index, unpaired mTLS ciphertext/index, or below-v3 TOTP blob; a refusal
+   leaves the schema unchanged. Only after every check passes does it add
+   `NOT NULL` to `users.email_enc`, `users.email_index`,
+   `redirect_uris.uri_enc`, `redirect_uris.uri_index`, and
+   `oauth_clients.client_name_enc`, then drop the legacy plaintext columns,
+   their constraints, and their indexes. The `_enc`/`_index` columns, their
+   unique indexes, `citext`, and all other tables remain.
 
-**Maintenance window.** `ALTER TABLE ... DROP NOT NULL` takes `ACCESS EXCLUSIVE`
-on `users`, `redirect_uris`, and `oauth_clients`, blocking reads and writes for
-its duration; each non-concurrent `CREATE INDEX` takes `SHARE`, blocking writes.
-sqlx runs every migration inside one transaction, so a non-transactional
-`CREATE INDEX CONCURRENTLY` is not used (PostgreSQL rejects it in a
-transaction). Apply the expansion migration from the dedicated migration Job
+**Maintenance window.** `ALTER TABLE ... DROP NOT NULL` (expansion) and
+`LOCK TABLE ... IN ACCESS EXCLUSIVE MODE` (contract) take `ACCESS EXCLUSIVE` on
+`users`, `redirect_uris`, and `oauth_clients`, blocking both reads and writes
+for the transaction's duration; each non-concurrent `CREATE INDEX` takes
+`SHARE`, blocking writes. sqlx runs every migration inside one transaction, so
+a non-transactional `CREATE INDEX CONCURRENTLY` is not used (PostgreSQL rejects
+it in a transaction). Apply each migration from the dedicated migration Job
 during a maintenance window with the app tier quiesced.
 
 ## Security properties
@@ -365,8 +360,9 @@ the Postgres configuration and the operator's log pipeline.
 - Custody the backup key separately from the database, and never co-locate it
   with the master keys ([SECURITY.md](SECURITY.md#master-key-custody)).
 - Store backups off-site and test restores.
-- A backup is a point-in-time copy of the `_enc` ciphertext and the blind
-  indexes, plus the inert NULL plaintext columns. It still needs the same
+- A backup is a point-in-time copy of the `_enc` ciphertext, the blind
+  indexes, and the remaining hashed/metadata fields (the legacy plaintext
+  columns are dropped by the contract migration). It still needs the same
   handling as a live dump: after the PII key is rotated, an old backup is
   readable only with the retained old PII key, so custody of the key store
   still governs backup disclosure.
@@ -429,11 +425,13 @@ SELECT version, success FROM _sqlx_migrations ORDER BY version;
 - `migrations/1791331200_redirect_uri_kind.sql` for `redirect_uris.kind`.
 - `migrations/1791417600_pii_encryption.sql` for the `_enc`/`_index` PII
   columns, their partial unique indexes, and the dropped `NOT NULL`s.
+- `migrations/1791590400_pii_contract.sql` for the locked preflight, the
+  required `NOT NULL`s, and the legacy plaintext column/constraint/index drops.
 - `migrations/1791504000_resource_servers.sql` for `resource_servers` and
   `oauth_clients.access_token_format`.
 - `src/db/` for the repositories.
 - `src/crypto/field.rs` for the field codec and blind index.
-- `src/cli/pii/` for `pii backfill|verify|rotate`.
+- `src/cli/pii/` for `pii verify|rotate`.
 - `src/state.rs` for `MIGRATOR`.
 - `src/cli/ops.rs` for the `migrate` command.
 - `src/state/health.rs` for the readiness schema check.

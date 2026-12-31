@@ -8,8 +8,8 @@
 //! PII metadata (`client_name`, `contacts`, `request_uris`, `jwks_uri`,
 //! `software_id`, and the two mTLS identities) is sealed into `_enc` bytea
 //! columns (AES-256-GCM under the PII key chain) and read back through typed
-//! decrypt helpers; the legacy plaintext columns are never read or written by
-//! the runtime. The two mTLS identities are blind-indexed (`_index`,
+//! decrypt helpers; the legacy plaintext columns were dropped by the contract
+//! migration. The two mTLS identities are blind-indexed (`_index`,
 //! `"{kid}:{hex}"`) for equality checks. Reads never match on decrypted values
 //! in SQL.
 //!
@@ -28,6 +28,7 @@ use time::OffsetDateTime;
 pub use types::{Client, ClientMetadata, ClientRepoError, NewClient, TokenEndpointAuthMethod};
 use uuid::Uuid;
 
+use super::map_pii_decode;
 use crate::crypto::field::{
   blind_index_active, blind_index_candidates, open_json, open_text, seal_json, seal_text,
 };
@@ -37,10 +38,10 @@ use crate::keys::KeyRing;
 
 /// Insert a new client and return its safe projection.
 ///
-/// The seven sealed PII columns are written as ciphertext; the plaintext
-/// columns stay NULL. Both mTLS identities are checked against their blind
-/// indexes before writing so a duplicate maps to the typed error before the
-/// partial unique index fires.
+/// The seven sealed PII columns are written as ciphertext; the legacy
+/// plaintext columns were dropped by the contract migration. Both mTLS
+/// identities are checked against their blind indexes before writing so a
+/// duplicate maps to the typed error before the partial unique index fires.
 ///
 /// # Errors
 ///
@@ -115,7 +116,8 @@ pub async fn insert(pool: &PgPool, keys: &KeyRing, new: &NewClient) -> Result<Cl
     &new.access_token_format,
   )
   .fetch_one(pool)
-  .await?;
+  .await
+  .map_err(map_pii_decode)?;
   Ok(Client {
     id: row.id,
     client_id: row.client_id,
@@ -164,7 +166,8 @@ pub async fn find_active_by_client_id(
     client_id,
   )
   .fetch_optional(pool)
-  .await?;
+  .await
+  .map_err(map_pii_decode)?;
   row
     .map(|row| {
       Ok(Client {
@@ -225,7 +228,8 @@ pub async fn find_by_client_id_any_state(
     client_id,
   )
   .fetch_optional(pool)
-  .await?;
+  .await
+  .map_err(map_pii_decode)?;
   row
     .map(|row| {
       Ok(Client {
@@ -281,7 +285,8 @@ pub async fn find_by_id(
     id,
   )
   .fetch_optional(pool)
-  .await?;
+  .await
+  .map_err(map_pii_decode)?;
   row
     .map(|row| {
       Ok(Client {
@@ -337,7 +342,8 @@ pub async fn list(
     include_inactive,
   )
   .fetch_all(pool)
-  .await?;
+  .await
+  .map_err(map_pii_decode)?;
   rows
     .into_iter()
     .map(|row| {
@@ -461,7 +467,8 @@ pub async fn update_metadata(
     meta.dpop_bound_access_tokens,
   )
   .fetch_optional(pool)
-  .await?;
+  .await
+  .map_err(map_pii_decode)?;
   row
     .map(|row| {
       Ok(Client {
@@ -599,8 +606,7 @@ pub async fn verify_secret(
 /// Whether `uri` is attached to the client and enabled in the catalog.
 ///
 /// The presented URI is matched through its blind-index candidates (one per
-/// retained PII key). Decrypted URIs are never compared in SQL, and legacy
-/// plaintext-only rows are invisible.
+/// retained PII key). Decrypted URIs are never compared in SQL.
 ///
 /// # Errors
 ///
@@ -821,10 +827,9 @@ async fn check_mtls_duplicates(
   Ok(())
 }
 
-/// Open a required text field; an absent or unopenable blob fails closed.
-fn decrypt_required_text(keys: &KeyRing, enc: Option<Vec<u8>>) -> Result<String, AppError> {
-  let blob = enc.ok_or(AppError::PiiDecrypt)?;
-  open_text(keys, &blob).map_err(|_| AppError::PiiDecrypt)
+/// Open a required text field; an unopenable blob fails closed.
+fn decrypt_required_text(keys: &KeyRing, enc: Vec<u8>) -> Result<String, AppError> {
+  open_text(keys, &enc).map_err(|_| AppError::PiiDecrypt)
 }
 
 /// Open an optional text field; an absent blob stays `None`, and an

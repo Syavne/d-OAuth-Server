@@ -1,8 +1,8 @@
 //! `test(redirect_repo)` — real-Postgres tests for `db::redirect_repo`.
 //!
 //! Covers encrypted catalog upsert/list/enable/disable, delete-only-when-unattached,
-//! attachment idempotence, the effective attached+enabled set, legacy
-//! NULL-index row adoption, ciphertext-at-rest, and fail-closed corrupt rows.
+//! attachment idempotence, the effective attached+enabled set,
+//! ciphertext-at-rest, and fail-closed corrupt or NULL-ciphertext rows.
 //! Every test gets a fresh migrated database from [`crate::db::test_support`].
 
 use secrecy::SecretString;
@@ -259,22 +259,19 @@ async fn redirect_repo_upsert_and_list_round_trip() -> Result<(), TestError> {
   assert_eq!(resurrected.id, second.id);
   assert!(!resurrected.enabled);
 
-  // Ciphertext at rest: no plaintext URI is stored.
-  let stored = sqlx::query("SELECT uri, uri_enc, uri_index FROM redirect_uris")
+  // Ciphertext at rest: every row carries ciphertext and a blind index.
+  let stored = sqlx::query("SELECT uri_enc, uri_index FROM redirect_uris")
     .fetch_all(&pool)
     .await?;
   assert_eq!(stored.len(), 2);
   for row in &stored {
-    let plain: Option<String> = row.try_get("uri")?;
     let enc: Option<Vec<u8>> = row.try_get("uri_enc")?;
     let index: Option<String> = row.try_get("uri_index")?;
-    assert!(plain.is_none(), "plaintext uri must be NULL at rest");
     assert!(enc.is_some(), "uri_enc must be sealed");
     assert!(index.is_some(), "uri_index must be indexed");
   }
 
-  // The returned list is ordered by the DECRYPTED uri even though the
-  // plaintext column is blank.
+  // The returned list is ordered by the DECRYPTED uri.
   let all = list(&pool, &keys, true).await?;
   let uris: Vec<&str> = all.iter().map(|entry| entry.uri.as_str()).collect();
   assert_eq!(
@@ -288,8 +285,8 @@ async fn redirect_repo_upsert_and_list_round_trip() -> Result<(), TestError> {
   Ok(())
 }
 
-/// Encrypt-only upsert stores `uri_enc`/`uri_index` with a NULL plaintext
-/// column and never adopts a legacy plaintext-only row.
+/// Encrypt-only upsert stores `uri_enc`/`uri_index` and the table has no
+/// legacy plaintext `uri` column after the contract migration.
 #[tokio::test]
 async fn redirect_repo_encrypt_only_upsert_no_plaintext_column() -> Result<(), TestError> {
   let (_db, pool) = migrated_pool().await?;
@@ -302,52 +299,24 @@ async fn redirect_repo_encrypt_only_upsert_no_plaintext_column() -> Result<(), T
   )
   .await?;
   assert_eq!(outcome, UpsertOutcome::Created);
-  let stored = sqlx::query("SELECT uri, uri_enc, uri_index FROM redirect_uris WHERE id = $1")
+  let stored = sqlx::query("SELECT uri_enc, uri_index FROM redirect_uris WHERE id = $1")
     .bind(created.id)
     .fetch_one(&pool)
     .await?;
-  let plain: Option<String> = stored.try_get("uri")?;
   let enc: Option<Vec<u8>> = stored.try_get("uri_enc")?;
   let index: Option<String> = stored.try_get("uri_index")?;
-  assert!(plain.is_none(), "plaintext uri must be NULL at rest");
   assert!(enc.is_some(), "uri_enc must be sealed");
   assert_eq!(
     index,
     Some(crate::crypto::field::blind_index_active(&keys, uri))
   );
-
-  // A legacy plaintext-only row is not matched or adopted: the upsert
-  // inserts a separate encrypted row and leaves the legacy row untouched.
-  let legacy_id = Uuid::new_v4();
-  let legacy_uri = "https://legacy.example.test/cb";
-  sqlx::query(
-    "INSERT INTO redirect_uris (id, uri, kind, description, created_by, created_at, updated_at) \
-     VALUES ($1, $2, 'authorize', 'legacy', NULL, now(), now())",
+  let plain_column_exists: bool = sqlx::query_scalar(
+    "SELECT EXISTS(SELECT 1 FROM information_schema.columns \
+     WHERE table_schema = 'public' AND table_name = 'redirect_uris' AND column_name = 'uri')",
   )
-  .bind(legacy_id)
-  .bind(legacy_uri)
-  .execute(&pool)
+  .fetch_one(&pool)
   .await?;
-  let (fresh, outcome) = upsert(
-    &pool,
-    &keys,
-    &new_uri(legacy_uri, RedirectKind::Authorize, "dynamic"),
-  )
-  .await?;
-  assert_eq!(outcome, UpsertOutcome::Created);
-  assert_ne!(fresh.id, legacy_id);
-  assert_eq!(fresh.uri, legacy_uri);
-  let legacy_plain: Option<String> =
-    sqlx::query_scalar("SELECT uri FROM redirect_uris WHERE id = $1")
-      .bind(legacy_id)
-      .fetch_one(&pool)
-      .await?;
-  assert_eq!(legacy_plain.as_deref(), Some(legacy_uri));
-
-  // The legacy row now makes the catalog fail closed rather than falling
-  // back to plaintext.
-  let error = expect_err(list(&pool, &keys, true).await, "list with legacy row").await?;
-  assert!(matches!(error, AppError::PiiDecrypt));
+  assert!(!plain_column_exists, "the contract drops redirect_uris.uri");
   Ok(())
 }
 
@@ -408,6 +377,32 @@ async fn redirect_repo_effective_for_client() -> Result<(), TestError> {
       .await?
       .as_deref(),
     Some("https://c.example.test/landing")
+  );
+  Ok(())
+}
+
+/// A NULL required `uri_enc` on a pre-contract/restored schema fails closed as
+/// `PiiDecrypt` (503), never as a SQLx decode 500.
+#[tokio::test]
+async fn redirect_repo_null_required_ciphertext_fails_closed_as_pii_decrypt()
+-> Result<(), TestError> {
+  let (_db, pool) = migrated_pool().await?;
+  let keys = test_keys()?;
+  sqlx::query("ALTER TABLE redirect_uris ALTER COLUMN uri_enc DROP NOT NULL")
+    .execute(&pool)
+    .await?;
+  sqlx::query(
+    "INSERT INTO redirect_uris (id, uri_enc, uri_index, kind, enabled, description, \
+       created_at, updated_at) \
+     VALUES ($1, NULL, 'idx-null-uri', 'authorize', true, '', now(), now())",
+  )
+  .bind(Uuid::new_v4())
+  .execute(&pool)
+  .await?;
+  let error = expect_err(list(&pool, &keys, true).await, "list with NULL uri_enc").await?;
+  assert!(
+    matches!(error, AppError::PiiDecrypt),
+    "NULL uri_enc must map to PiiDecrypt, got {error:?}"
   );
   Ok(())
 }

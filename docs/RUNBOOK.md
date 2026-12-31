@@ -20,22 +20,31 @@ server (RFC 9728) is a separate operator runbook in
 
 ## Migrations and the maintenance window
 
-Apply the PII envelope-encryption expansion
-(`migrations/1791417600_pii_encryption.sql`) during a maintenance window with
-the app tier quiesced, from the dedicated migration Job:
+Apply migrations from the dedicated migration Job with the app tier quiesced.
+
+The PII expansion (`migrations/1791417600_pii_encryption.sql`) belongs to
+release N: it adds the `_enc`/`_index` columns and drops `NOT NULL` on the
+legacy plaintext columns. The contract release ships
+`migrations/1791590400_pii_contract.sql`, which runs in one transaction: it
+locks `users`, `oauth_clients`, and `redirect_uris` in `ACCESS EXCLUSIVE` mode,
+refuses (leaving the schema unchanged) if any legacy plaintext row, missing
+required encrypted value/blind index, unpaired mTLS ciphertext/index, or
+below-v3 TOTP blob remains, then adds the five required `NOT NULL`s and drops
+the legacy plaintext columns, constraints, and indexes.
 
 ```sh
-d-oauth-server migrate
+d-oauth-server pii verify && d-oauth-server migrate
 ```
 
-`ALTER TABLE ... DROP NOT NULL` takes `ACCESS EXCLUSIVE` on `users`,
-`redirect_uris`, and `oauth_clients`, blocking reads and writes on each table for
-the duration. Each non-concurrent `CREATE INDEX` in the file takes `SHARE` on its
-table, blocking writes. A non-transactional `CREATE INDEX CONCURRENTLY` is not
-used because sqlx applies every migration inside one transaction, and
-PostgreSQL rejects `CONCURRENTLY` in a transaction. The migration is additive:
-no column is dropped or renamed and the legacy unique constraints are kept, so
-version N-1 replicas keep working through the rollout.
+Run the cutover quiesced (app tier scaled to zero) after release N is deployed
+everywhere and `d-oauth-server pii verify` is clean. Both
+`ALTER TABLE ... DROP NOT NULL` (expansion) and
+`LOCK TABLE ... IN ACCESS EXCLUSIVE MODE` (contract) take `ACCESS EXCLUSIVE` on
+`users`, `oauth_clients`, and `redirect_uris`, blocking reads and writes for the
+transaction's duration; each non-concurrent `CREATE INDEX` takes `SHARE`,
+blocking writes. A non-transactional `CREATE INDEX CONCURRENTLY` is not used
+because sqlx applies every migration inside one transaction, and PostgreSQL
+rejects `CONCURRENTLY` in a transaction.
 
 ## 1. Bootstrap the first admin
 

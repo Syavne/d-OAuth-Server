@@ -10,8 +10,9 @@
 //! transaction holding `pg_advisory_xact_lock` on the connection that owns
 //! that transaction, so a unique-index collision rolls the whole batch back
 //! instead of partially overwriting. Rows whose blob already names the active
-//! key are skipped, making a re-run a no-op. Plaintext columns are never
-//! touched and only counts leave this module.
+//! key are skipped, making a re-run a no-op. The legacy plaintext columns are
+//! gone; only sealed `_enc`/`_index` columns are touched and only counts leave
+//! this module.
 
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;

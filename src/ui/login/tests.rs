@@ -148,7 +148,6 @@ pub(super) fn app_state(harness: &Harness) -> crate::state::AppState {
     redis: harness.conn.clone(),
     config: harness.config.clone(),
     keys: std::sync::Arc::new(harness.config.keys.clone()),
-    transition_unsafe: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
     clock: crate::state::Clock::fixed(harness.now),
     cimd_fetcher: crate::protocol::cimd::ssrf_fetcher(),
   }

@@ -439,13 +439,13 @@ spec:
 
 ### Database access and backups
 
-The schema stores sealed PII (`_enc` AES-256-GCM ciphertext plus
-keyed-HMAC blind indexes) alongside hashed or encrypted secrets; the PII
-migration only adds the `_enc` columns and drops `NOT NULL`, and the legacy
-plaintext identifier columns are blanked to NULL by `pii backfill` and kept
-only as inert nullable columns until the contract release drops them; the
-encrypt-only runtime never reads or writes them. The database and every copy of
-it are in scope for the full-disclosure threat model. The
+The schema stores sealed PII (`_enc` AES-256-GCM ciphertext plus keyed-HMAC
+blind indexes) alongside hashed or encrypted secrets. The expand migration
+added the `_enc`/`_index` columns and dropped `NOT NULL`; the contract
+migration `migrations/1791590400_pii_contract.sql` runs a locked preflight and
+then drops the legacy plaintext columns and their constraints/indexes. The
+encrypt-only runtime reads and writes only `_enc`/`_index`. The database and
+every copy of it are in scope for the full-disclosure threat model. The
 server opens one DSN as one role; it does not create roles, audit rows, or
 encrypted backups, so those controls live with the operator. Apply at least:
 
@@ -466,8 +466,8 @@ encrypted backups, so those controls live with the operator. Apply at least:
   permission changes. A read-only dump otherwise leaves no trace.
 - **Encrypt the backups and their keys.** `pg_dump`, `pg_basebackup`, and
   pgBackRest output must be encrypted at rest, stored off-site, and restore
-  tested. The backup is a point-in-time copy of the `_enc` ciphertext and the
-  blind indexes, plus the inert NULL plaintext columns, so treat it
+  tested. The backup is a point-in-time copy of the `_enc` ciphertext, the
+  blind indexes, and the remaining hashed/metadata fields, so treat it
   exactly like a live dump; after the PII key is rotated, an old backup is
   readable only with the retained old PII key, so custody of the key store
   still governs backup disclosure. The backup key is custodied separately and

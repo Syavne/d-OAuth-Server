@@ -44,10 +44,13 @@ fn ring_with_totp(totp: &[(&str, &str)]) -> Result<KeyRing, TestError> {
 
 async fn insert_user(pool: &PgPool, id: Uuid, blob: &[u8]) -> Result<(), TestError> {
   sqlx::query(
-    "INSERT INTO users (id, email, password_hash, totp_secret_enc, totp_enabled, created_at, updated_at)
-     VALUES ($1, NULL, 'x', $2, true, now(), now())",
+    "INSERT INTO users (id, password_hash, email_enc, email_index, totp_secret_enc, \
+       totp_enabled, created_at, updated_at)
+     VALUES ($1, 'x', $2, $3, $4, true, now(), now())",
   )
   .bind(id)
+  .bind(b"sealed-email".to_vec())
+  .bind(format!("email-index-{id}"))
   .bind(blob)
   .execute(pool)
   .await?;

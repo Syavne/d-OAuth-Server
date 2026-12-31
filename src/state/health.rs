@@ -11,7 +11,6 @@
 use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::Ordering;
 use std::task::{Context, Poll};
 
 use axum::body::Body;
@@ -62,20 +61,9 @@ async fn schema_ready(pool: &sqlx::PgPool) -> bool {
     .all(|migration| applied.contains(&migration.version))
 }
 
-/// Readiness: the cached PII-transition guard first (computed once at
-/// startup, never per probe), then Postgres ping + Redis ping + schema
-/// version, all bounded by [`READINESS_TIMEOUT`]. Dependency outage is 503,
-/// never a panic or hang.
+/// Readiness: Postgres ping + Redis ping + schema version, all bounded by
+/// [`READINESS_TIMEOUT`]. Dependency outage is 503, never a panic or hang.
 async fn ready(State(state): State<AppState>) -> impl IntoResponse {
-  if state.transition_unsafe.load(Ordering::Relaxed) {
-    return (
-      StatusCode::SERVICE_UNAVAILABLE,
-      Json(ReadyBody {
-        status: "not_ready",
-      }),
-    )
-      .into_response();
-  }
   let healthy = timeout(READINESS_TIMEOUT, async {
     if sqlx::query("SELECT 1").execute(&state.pool).await.is_err() {
       return false;

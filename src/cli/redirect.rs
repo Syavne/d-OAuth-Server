@@ -226,8 +226,8 @@ pub async fn upsert(
 
 /// Resolve a catalog redirect-URI id by its exact URI and kind.
 ///
-/// The lookup matches only through the keyed blind index; legacy
-/// plaintext-only rows are invisible.
+/// The lookup matches only through the keyed blind index; there is no
+/// plaintext fallback.
 ///
 /// # Errors
 /// Returns [`CliError::NotFound`] when the URI is not in the catalog.

@@ -8,9 +8,9 @@
 //!
 //! The URI itself is PII: it is sealed into `uri_enc` (AES-256-GCM under the
 //! PII key chain) and equality-matched through the keyed blind index
-//! `uri_index` (`"{kid}:{hex}"`). The legacy plaintext `uri` column is never
-//! read or written by the runtime. Reads never compare decrypted URIs in SQL;
-//! result sets are ordered by the decrypted URI in Rust.
+//! `uri_index` (`"{kid}:{hex}"`). The legacy plaintext `uri` column was
+//! dropped by the contract migration. Reads never compare decrypted URIs in
+//! SQL; result sets are ordered by the decrypted URI in Rust.
 
 use std::fmt;
 
@@ -18,6 +18,7 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use super::map_pii_decode;
 use crate::crypto::field::{blind_index_active, blind_index_candidates, open_text, seal_text};
 use crate::error::AppError;
 use crate::keys::KeyRing;
@@ -128,15 +129,15 @@ pub enum UpsertOutcome {
   Updated,
 }
 
-/// Open the stored URI ciphertext. A missing or unopenable blob fails closed
-/// with [`AppError::PiiDecrypt`]; there is no plaintext fallback.
+/// Open the stored URI ciphertext. An unopenable blob fails closed with
+/// [`AppError::PiiDecrypt`]; there is no plaintext fallback. A NULL `uri_enc`
+/// is mapped to [`AppError::PiiDecrypt`] at the query boundary.
 ///
 /// # Errors
 ///
-/// Returns [`AppError::PiiDecrypt`] when `uri_enc` is absent or fails to open.
-fn decrypt_stored_uri(keys: &KeyRing, enc: Option<Vec<u8>>) -> Result<String, AppError> {
-  let blob = enc.ok_or(AppError::PiiDecrypt)?;
-  open_text(keys, &blob).map_err(|_| AppError::PiiDecrypt)
+/// Returns [`AppError::PiiDecrypt`] when `uri_enc` fails to open.
+fn decrypt_stored_uri(keys: &KeyRing, enc: Vec<u8>) -> Result<String, AppError> {
+  open_text(keys, &enc).map_err(|_| AppError::PiiDecrypt)
 }
 
 /// Sealed form of a URI: ciphertext plus its blind indexes.
@@ -183,7 +184,8 @@ async fn update_existing(
     &sealed.candidates,
   )
   .fetch_optional(pool)
-  .await?;
+  .await
+  .map_err(map_pii_decode)?;
   row
     .map(|row| {
       Ok(RedirectUri {
@@ -203,10 +205,10 @@ async fn update_existing(
 /// Upsert a catalog URI by its normalized-exact value and kind.
 ///
 /// The URI is sealed into `uri_enc` and blind-indexed into `uri_index`; the
-/// legacy plaintext `uri` column is left NULL. If a row for `(uri, kind)`
-/// already exists by blind index it is re-sealed in place and returned with
-/// [`UpsertOutcome::Updated`] — the passed `id` is used only when the row is
-/// new. `description` and `enabled` are never overwritten, so DCR can
+/// legacy plaintext `uri` column was dropped by the contract migration. If a
+/// row for `(uri, kind)` already exists by blind index it is re-sealed in
+/// place and returned with [`UpsertOutcome::Updated`] — the passed `id` is
+/// used only when the row is new. `description` and `enabled` are never overwritten, so DCR can
 /// register a dynamic loopback URI without resurrecting an admin-disabled
 /// entry or clobbering its description.
 ///
@@ -276,7 +278,7 @@ pub async fn upsert(
         None => Err(AppError::server_error()),
       }
     }
-    Err(other) => Err(AppError::from(other)),
+    Err(other) => Err(map_pii_decode(other)),
   }
 }
 
@@ -298,7 +300,8 @@ pub async fn list(
     include_disabled,
   )
   .fetch_all(pool)
-  .await?;
+  .await
+  .map_err(map_pii_decode)?;
   let mut uris = Vec::with_capacity(rows.len());
   for row in rows {
     uris.push(RedirectUri {
@@ -312,8 +315,7 @@ pub async fn list(
       updated_at: row.updated_at,
     });
   }
-  // SQL `ORDER BY uri` is meaningless once plaintext is blanked; sort by the
-  // decrypted value instead.
+  // The legacy plaintext `uri` column is gone; sort by the decrypted value.
   uris.sort_by(|left, right| left.uri.cmp(&right.uri));
   Ok(uris)
 }
@@ -338,7 +340,8 @@ pub async fn set_enabled(
     enabled,
   )
   .fetch_optional(pool)
-  .await?;
+  .await
+  .map_err(map_pii_decode)?;
   row
     .map(|row| {
       Ok(RedirectUri {
@@ -489,7 +492,8 @@ pub async fn list_for_client(
     client_id,
   )
   .fetch_all(pool)
-  .await?;
+  .await
+  .map_err(map_pii_decode)?;
   let mut uris = Vec::with_capacity(rows.len());
   for row in rows {
     uris.push(RedirectUri {
@@ -532,7 +536,8 @@ pub async fn effective_for_client(
     client_id,
   )
   .fetch_all(pool)
-  .await?;
+  .await
+  .map_err(map_pii_decode)?;
   let mut uris = Vec::with_capacity(rows.len());
   for row in rows {
     uris.push(RedirectUri {
@@ -573,7 +578,8 @@ pub async fn effective_post_logout_for_client(
     client_id,
   )
   .fetch_all(pool)
-  .await?;
+  .await
+  .map_err(map_pii_decode)?;
   let mut uris = Vec::with_capacity(rows.len());
   for row in rows {
     uris.push(decrypt_stored_uri(keys, row.uri_enc)?);

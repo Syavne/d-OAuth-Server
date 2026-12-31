@@ -14,7 +14,7 @@ mod mtls;
 use std::{
   sync::{
     Arc,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicU64, Ordering},
   },
   time::Duration,
 };
@@ -137,7 +137,6 @@ fn handler_state() -> Result<AppState, TestError> {
     redis: lazy_redis()?,
     config: Arc::new(config),
     keys: Arc::new(test_keys()?),
-    transition_unsafe: Arc::new(AtomicBool::new(false)),
     clock: Clock::system(),
     cimd_fetcher: crate::protocol::cimd::ssrf_fetcher(),
   })

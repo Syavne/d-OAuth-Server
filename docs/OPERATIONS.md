@@ -231,25 +231,22 @@ or 1; it is the container `HEALTHCHECK`. `--url` defaults to
 ### PII and TOTP migration commands
 
 ```bash
-d-oauth-server pii backfill
 d-oauth-server pii verify
 d-oauth-server pii rotate
 d-oauth-server totp rewrap
 ```
 
-All four take no options and read the key ring from configuration. `pii
-backfill`, `pii verify`, and `pii rotate` require a migration-role DSN
+All three take no options and read the key ring from configuration. `pii
+verify` and `pii rotate` require a migration-role DSN
 (`D_OAUTH_DATABASE__URL`); they scan every row and print counts only, never a
 value.
 
-- `pii backfill` seals every remaining plaintext PII value, blanks the plaintext
-  columns, and upgrades every TOTP blob to v3. It must run with the app tier
-  scaled to zero.
-- `pii verify` reports the cutover and structural checks: no plaintext remains,
-  every `_enc` opens under a retained key, every TOTP blob is v3, every stored
-  blind index matches, every row carries its required encrypted fields and
-  required blind indexes, and every mTLS `_enc`/`_index` field is paired. It
-  exits non-zero when any check is dirty.
+- `pii verify` reports the structural checks over sealed PII: every `_enc`
+  (including `totp_secret_enc`) opens under a retained key, every TOTP blob is
+  v3, every stored blind index matches the sealed value, and every mTLS
+  `_enc`/`_index` pair is complete. Required encrypted/indexed columns are
+  `NOT NULL` in the contracted schema, so presence and plaintext checks are no
+  longer part of verify. It exits non-zero when any check is dirty.
 - `pii rotate` re-encrypts every `_enc` value and recomputes every blind index
   under the active PII key. Run it under a write freeze with the previous key
   retained. It is idempotent: a re-run re-encrypts only stale blobs.
@@ -257,33 +254,58 @@ value.
   re-wraps every v3 per-row DEK without touching the data ciphertext. It is
   idempotent.
 
-### PII encryption rollout and cutover
+The release-N backfill command is retired in this release; the contract
+migration requires every row already sealed and verified.
 
-This release is encrypt-only: writers emit only `_enc`/`_index` columns and the
-raw legacy dual-write switch is rejected at config load with
-`ConfigError::PiiDualWriteUnsupported` when true. Deploying this release has a
-hard prerequisite: the expansion migration is applied and `pii backfill` plus
-`pii verify` completed cleanly on the database while the app tier was quiesced.
-The expansion is additive. The backfill blanks the plaintext columns but this
-release does **not** drop them; dropping the now-inert columns is a later
-release. Follow this order exactly:
+### PII contract cutover (release N+1)
 
-0. Apply the expansion migration with the PII key configured:
-   `d-oauth-server migrate`. The migration drops `NOT NULL` on the plaintext
-   columns and builds the new indexes, so run it in a maintenance window. See
-   [DATABASE.md](DATABASE.md#expand-and-contract).
-1. Scale the app tier to zero, so no writer runs during the backfill.
-2. Run `d-oauth-server pii backfill`.
-3. Run `d-oauth-server pii verify`; it must exit 0. In addition to the legacy
-   cutover checks it rejects any row missing a required encrypted field or
-   required blind index and any unpaired mTLS `_enc`/`_index` field.
-4. Scale the app tier back up with this encrypt-only release. Startup readiness
-   is fail-closed: if any blanked plaintext column still holds a value,
-   `GET /health/ready` returns `503` and the replica stays out of service.
+This release is the contract release. It rejects the raw legacy dual-write
+switch at config load with `ConfigError::PiiDualWriteUnsupported` when true and
+ships the contract migration `migrations/1791590400_pii_contract.sql`.
+
+Prerequisite: release N is deployed everywhere and `d-oauth-server pii verify`
+exits 0 on the database. The release-N backfill step has already sealed the
+rows and blanked the legacy plaintext columns; this release retires that
+command and drops the columns.
+
+Follow this order exactly:
+
+1. Confirm `d-oauth-server pii verify` exits 0. It checks decryptability,
+   index match, below-v3 TOTP, and unpaired mTLS fields; the contract migration
+   repeats the SQL-checkable subset in its preflight.
+2. Scale the app tier to zero (quiesced cutover). No writer may run while the
+   contract locks the three tables.
+3. Run the quiesced cutover:
+
+   ```bash
+   d-oauth-server pii verify && d-oauth-server migrate
+   ```
+
+   `migrations/1791590400_pii_contract.sql` runs in one transaction: it first
+   takes `LOCK TABLE users, oauth_clients, redirect_uris IN ACCESS EXCLUSIVE`
+   then refuses with an error (leaving the schema unchanged) if any legacy
+   plaintext column is non-NULL, any required encrypted value or blind index is
+   missing, any mTLS `_enc`/`_index` pair is unpaired, or any TOTP blob is below
+   v3. Only after every check passes does it set `NOT NULL` on
+   `users.email_enc`, `users.email_index`, `redirect_uris.uri_enc`,
+   `redirect_uris.uri_index`, and `oauth_clients.client_name_enc`, and drop
+   `users.email` (`ux_users_email`), the seven legacy `oauth_clients` columns
+   (`client_name`, `contacts`, `request_uris`, `jwks_uri`, `software_id`,
+   `tls_client_auth_subject_dn`, `tls_client_auth_cert_thumbprint`; legacy
+   indexes `ux_oauth_clients_tls_subject_dn`,
+   `ux_oauth_clients_tls_cert_thumbprint`), and `redirect_uris.uri`
+   (`ux_redirect_uris_uri_kind`). All `_enc`/`_index` columns, their unique
+   indexes, `citext`, and the other tables stay.
+4. Scale the app tier back up with this contract release. Readiness requires
+   every embedded migration version (including `1791590400`) to be applied; the
+   retired startup transition guard no longer gates `/health/ready`.
 
 Production TOTP writers (CLI `d-oauth-server user enroll-totp` and login-driven
-enrollment) always emit v3 blobs. Version 1 and 2 blobs stay readable through
-the retained legacy decryption path, and `totp rewrap` upgrades them to v3.
+enrollment) always emit v3 blobs. Version 1 and 2 blobs remain readable through
+the retained legacy decryption path, and `totp rewrap` upgrades them to v3; the
+contract preflight refuses a database that still holds a below-v3 blob. `pii
+verify` keeps the below-v3, decrypt, index-match, and unpaired-mTLS checks, and
+`pii rotate`/`totp rewrap` remain available for key rotation.
 
 ## Resource-server onboarding (RFC 9728)
 
@@ -590,7 +612,7 @@ CLI mutations go to the `audit` target with `event = "cli.mutation"`, an
 `resource_server.enable`, `resource_server.disable`, `resource_server.delete`,
 `client.attach_redirect_uri`, `client.detach_redirect_uri`,
 `client.set_access_token_format`, `initial_access_token.issue`,
-`pii.backfill`, `pii.rotate`, `totp.rewrap`, `admin.count.changed`, and the
+`pii.rotate`, `totp.rewrap`, `admin.count.changed`, and the
 `admin.bootstrap.*` family. `pii verify` and `user scopes` are read-only and
 emit no mutation event.
 
@@ -826,7 +848,7 @@ survives a Redis loss.
 - `src/cli/ops.rs`, `src/cli/user.rs`, `src/cli/scope.rs`,
   `src/cli/redirect.rs`, `src/cli/resource.rs`, `src/cli/sync.rs`,
   `src/cli/admin.rs`, `src/cli/secret.rs` for implementations.
-- `src/cli/pii/` for `pii backfill|verify|rotate` and `src/cli/totp.rs` for
+- `src/cli/pii/` for `pii verify|rotate` and `src/cli/totp.rs` for
   `totp rewrap`.
 - `src/crypto/field.rs` for the PII field codec and blind index.
 - `src/middleware/audit.rs` for the HTTP audit events.

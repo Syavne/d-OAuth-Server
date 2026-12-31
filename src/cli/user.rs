@@ -221,7 +221,7 @@ pub async fn list_scopes(context: &Context, email: &str) -> Result<Vec<String>, 
 }
 
 /// Resolve a user id by email through the repository's encrypted lookup
-/// (blind index only; legacy plaintext-only rows are invisible).
+/// (blind index only; there is no plaintext fallback).
 ///
 /// # Errors
 /// Returns [`CliError::NotFound`] when no such user exists. The message is

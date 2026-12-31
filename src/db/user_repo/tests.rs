@@ -11,9 +11,15 @@ use secrecy::SecretString;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::{NewUser, SubjectAccountStatus, create_user, disable_user, subject_account_status};
+use super::{
+  NewUser, SubjectAccountStatus, create_user, disable_user, find_by_email, subject_account_status,
+  verify_password,
+};
+use crate::crypto::field::blind_index_active;
 use crate::crypto::secret::{Argon2Params, hash_secret};
 use crate::db::test_support::{TestError, migrated_pool};
+use crate::db::user_repo::normalize_email;
+use crate::error::AppError;
 use crate::keys::{KeyId, KeyRing};
 
 /// Test PII key ring (the blind-index candidates must derive from it).
@@ -85,6 +91,40 @@ async fn user_repo_subject_status_uuid_enabled_then_disabled() -> Result<(), Tes
   assert!(disable_user(&pool, id).await?);
   let status = subject_account_status(&pool, &keys, &subject).await?;
   assert_eq!(status, SubjectAccountStatus::Disabled);
+  Ok(())
+}
+
+/// A NULL required `email_enc` on a pre-contract/restored schema fails closed
+/// as `PiiDecrypt` (503) on both lookup and password verification.
+#[tokio::test]
+async fn user_repo_null_required_ciphertext_fails_closed_as_pii_decrypt() -> Result<(), TestError> {
+  let (_db, pool) = migrated_pool().await?;
+  let keys = test_keys()?;
+  let email = "null-enc@example.test";
+  sqlx::query("ALTER TABLE users ALTER COLUMN email_enc DROP NOT NULL")
+    .execute(&pool)
+    .await?;
+  let index = blind_index_active(&keys, &normalize_email(email));
+  sqlx::query(
+    "INSERT INTO users (id, password_hash, email_enc, email_index, totp_enabled, \
+       created_at, updated_at) \
+     VALUES ($1, 'x', NULL, $2, false, now(), now())",
+  )
+  .bind(Uuid::new_v4())
+  .bind(&index)
+  .execute(&pool)
+  .await?;
+
+  let error = match find_by_email(&pool, &keys, email).await {
+    Ok(_) => return Err("NULL email_enc read succeeded".into()),
+    Err(error) => error,
+  };
+  assert!(matches!(error, AppError::PiiDecrypt));
+  let error = match verify_password(&pool, &keys, email, "pw").await {
+    Ok(verdict) => return Err(format!("NULL email_enc verify returned {verdict:?}").into()),
+    Err(error) => error,
+  };
+  assert!(matches!(error, AppError::PiiDecrypt));
   Ok(())
 }
 

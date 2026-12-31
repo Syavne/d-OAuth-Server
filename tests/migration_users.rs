@@ -124,33 +124,34 @@ async fn migrated_pool() -> Result<(Lease<Db>, PgPool), TestError> {
   Ok((db, pool))
 }
 
-/// Insert a minimal user (only the NOT-NULL columns without defaults).
+/// Insert a minimal contract-valid user (required ciphertext + blind index).
 async fn insert_user(
   pool: &PgPool,
-  email: &str,
+  email_index: &str,
 ) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
   sqlx::query(
-    "INSERT INTO users (id, email, password_hash, created_at, updated_at) \
-     VALUES ($1, $2, $3, now(), now())",
+    "INSERT INTO users (id, password_hash, email_enc, email_index, created_at, updated_at) \
+     VALUES ($1, $2, $3, $4, now(), now())",
   )
   .bind(uuid::Uuid::new_v4())
-  .bind(email)
   .bind("$argon2id$v=19$m=19456,t=2,p=1$placeholder")
+  .bind(b"sealed-email".to_vec())
+  .bind(email_index)
   .execute(pool)
   .await
 }
 
-/// Insert a minimal client so URI attachments have an FK target.
+/// Insert a minimal contract-valid client so URI attachments have an FK target.
 async fn insert_client(pool: &PgPool, client_id: &str) -> Result<(), sqlx::Error> {
   sqlx::query(
     "INSERT INTO oauth_clients \
-       (id, client_id, client_id_issued_at, client_name, grant_types, \
+       (id, client_id, client_id_issued_at, client_name_enc, grant_types, \
         response_types, scope, token_endpoint_auth_method, created_at, updated_at) \
      VALUES ($1, $2, now(), $3, $4, $5, $6, $7, now(), now())",
   )
   .bind(uuid::Uuid::new_v4())
   .bind(client_id)
-  .bind("Migration Users Test Client")
+  .bind(b"Migration Users Test Client".to_vec())
   .bind(vec!["authorization_code".to_owned()])
   .bind(vec!["code".to_owned()])
   .bind("")
@@ -160,17 +161,19 @@ async fn insert_client(pool: &PgPool, client_id: &str) -> Result<(), sqlx::Error
   Ok(())
 }
 
-/// Insert a catalog redirect URI.
+/// Insert a contract-valid catalog redirect URI (ciphertext + blind index).
 async fn insert_redirect_uri(
   pool: &PgPool,
   id: uuid::Uuid,
-  uri: &str,
+  uri_index: &str,
 ) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
   sqlx::query(
-    "INSERT INTO redirect_uris (id, uri, created_at, updated_at) VALUES ($1, $2, now(), now())",
+    "INSERT INTO redirect_uris (id, uri_enc, uri_index, created_at, updated_at) \
+     VALUES ($1, $2, $3, now(), now())",
   )
   .bind(id)
-  .bind(uri)
+  .bind(b"sealed-uri".to_vec())
+  .bind(uri_index)
   .execute(pool)
   .await
 }
@@ -244,6 +247,16 @@ fn assert_nullable(columns: &[(String, String, String)], column: &str) -> TestRe
   Ok(())
 }
 
+/// Assert a table has `column` and it is NOT NULL.
+fn assert_not_null(columns: &[(String, String, String)], column: &str) -> TestResult {
+  let found = columns
+    .iter()
+    .find(|(name, _, _)| name == column)
+    .ok_or_else(|| io::Error::other(format!("column {column} missing")))?;
+  assert_eq!(found.2, "NO", "{column} is not null");
+  Ok(())
+}
+
 /// Assert a unique partial index on `table` is keyed by `column` with an
 /// `IS NOT NULL` predicate (so NULL rows stay unconstrained).
 async fn assert_partial_unique_index(
@@ -259,9 +272,18 @@ async fn assert_partial_unique_index(
   Ok(())
 }
 
-/// Assert an index exists on `table`.
-async fn assert_index_exists(pool: &PgPool, table: &str, index: &str) -> TestResult {
-  index_def(pool, table, index).await.map(|_| ())
+/// Assert an index is absent from `table`.
+async fn assert_index_absent(pool: &PgPool, table: &str, index: &str) -> TestResult {
+  let exists: bool = sqlx::query_scalar(
+    "SELECT EXISTS(SELECT 1 FROM pg_indexes \
+     WHERE schemaname = 'public' AND tablename = $1 AND indexname = $2)",
+  )
+  .bind(table)
+  .bind(index)
+  .fetch_one(pool)
+  .await?;
+  assert!(!exists, "legacy index {index} is gone");
+  Ok(())
 }
 
 /// The `pg_indexes.indexdef` for `table`'s `index`, or an error naming it.
@@ -277,8 +299,8 @@ async fn index_def(pool: &PgPool, table: &str, index: &str) -> Result<String, Te
   .ok_or_else(|| io::Error::other(format!("index {index} missing on {table}")).into())
 }
 
-/// Assert a table constraint (unique/check) still exists after the expansion.
-async fn assert_constraint_kept(pool: &PgPool, table: &str, constraint: &str) -> TestResult {
+/// Assert a table constraint is absent after the contract.
+async fn assert_constraint_absent(pool: &PgPool, table: &str, constraint: &str) -> TestResult {
   let exists: bool = sqlx::query_scalar(
     "SELECT EXISTS (SELECT 1 FROM pg_constraint c \
        JOIN pg_class t ON t.oid = c.conrelid \
@@ -289,7 +311,7 @@ async fn assert_constraint_kept(pool: &PgPool, table: &str, constraint: &str) ->
   .bind(constraint)
   .fetch_one(pool)
   .await?;
-  assert!(exists, "legacy constraint {constraint} is kept");
+  assert!(!exists, "legacy constraint {constraint} is gone");
   Ok(())
 }
 
@@ -343,17 +365,17 @@ async fn migration_users_creates_schema_and_second_run_is_noop() -> TestResult {
   Ok(())
 }
 
-/// `users.email` is `citext`, so uniqueness is case-insensitive.
+/// `users.email_index` is unique: a duplicate blind index is rejected.
 #[tokio::test]
-async fn migration_users_email_uniqueness_is_case_insensitive() -> TestResult {
+async fn migration_users_email_index_uniqueness_is_unique() -> TestResult {
   let (_db, pool) = migrated_pool().await?;
 
-  insert_user(&pool, "A@x.com").await?;
-  let duplicate = insert_user(&pool, "a@x.com").await;
+  insert_user(&pool, "idx-email-a").await?;
+  let duplicate = insert_user(&pool, "idx-email-a").await;
   assert_unique_violation(duplicate)?;
 
-  // A genuinely different address still inserts.
-  insert_user(&pool, "b@x.com").await?;
+  // A genuinely different blind index still inserts.
+  insert_user(&pool, "idx-email-b").await?;
   Ok(())
 }
 
@@ -373,7 +395,6 @@ async fn migration_users_totp_is_ciphertext_and_no_lockout_columns() -> TestResu
   let expected: BTreeSet<&str> = [
     "created_at",
     "disabled",
-    "email",
     "email_enc",
     "email_index",
     "id",
@@ -408,13 +429,12 @@ async fn migration_users_totp_is_ciphertext_and_no_lockout_columns() -> TestResu
     "TOTP secret is stored as encrypted bytea"
   );
 
-  // `email` is the `citext` extension type (proves the extension was created).
-  let email_type = columns
-    .iter()
-    .find(|(name, _, _)| name == "email")
-    .map(|(_, _, udt_name)| udt_name.as_str())
-    .ok_or_else(|| io::Error::other("email column missing"))?;
-  assert_eq!(email_type, "citext", "email is case-insensitive citext");
+  // The `citext` extension remains after the legacy email column is dropped.
+  let citext: bool =
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname = 'citext')")
+      .fetch_one(&pool)
+      .await?;
+  assert!(citext, "citext extension is present");
 
   // The blind index is unique and partial: NULL email_index rows are unconstrained.
   assert_partial_unique_index(&pool, "ux_users_email_index", "users", "email_index").await?;
@@ -430,33 +450,56 @@ async fn migration_users_totp_is_ciphertext_and_no_lockout_columns() -> TestResu
   Ok(())
 }
 
-/// Todo 8 expansion: the encrypted PII columns and blind indexes exist, the
-/// plaintext columns the backfill blanks accept NULL, and the legacy unique
-/// constraints survive (inert on NULL), so an encrypt-only row inserts.
+/// Final schema after the contract: legacy plaintext columns and their
+/// constraints/indexes are gone; required encrypted/indexed columns are NOT
+/// NULL and every `_enc`/`_index` column and unique index remains.
 #[tokio::test]
-async fn expand_migration_adds_pii_columns() -> TestResult {
+async fn pii_contract_final_schema_drops_legacy_plaintext() -> TestResult {
   let (_db, pool) = migrated_pool().await?;
 
-  // The expansion version is compiled into the embedded set readiness reads.
+  // Both the expansion and contract versions are embedded in the migrator.
   assert!(
     MIGRATOR.iter().any(|m| m.version == 1_791_417_600),
     "the PII expansion migration is embedded in MIGRATOR"
   );
+  assert!(
+    MIGRATOR.iter().any(|m| m.version == 1_791_590_400),
+    "the PII contract migration is embedded in MIGRATOR"
+  );
 
-  // users: email stays citext but becomes nullable; ciphertext + blind index add.
+  // users: email dropped; email_enc/email_index present and NOT NULL.
   let users = columns_of(&pool, "users").await?;
-  assert_nullable(&users, "email")?;
+  assert!(
+    !users.iter().any(|(name, _, _)| name == "email"),
+    "users.email is dropped"
+  );
   assert_udt(&users, "email_enc", "bytea")?;
   assert_udt(&users, "email_index", "text")?;
+  assert_not_null(&users, "email_enc")?;
+  assert_not_null(&users, "email_index")?;
   assert_partial_unique_index(&pool, "ux_users_email_index", "users", "email_index").await?;
-  assert_constraint_kept(&pool, "users", "ux_users_email").await?;
+  assert_constraint_absent(&pool, "users", "ux_users_email").await?;
 
-  // oauth_clients: every PII metadata column gains a ciphertext twin, the two
-  // mTLS identities gain blind indexes, and client_name becomes nullable.
+  // oauth_clients: seven legacy plaintext columns dropped; required name_enc
+  // is NOT NULL, optional ciphertext/mTLS columns stay nullable.
   let clients = columns_of(&pool, "oauth_clients").await?;
-  assert_nullable(&clients, "client_name")?;
   for column in [
-    "client_name_enc",
+    "client_name",
+    "contacts",
+    "request_uris",
+    "jwks_uri",
+    "software_id",
+    "tls_client_auth_subject_dn",
+    "tls_client_auth_cert_thumbprint",
+  ] {
+    assert!(
+      !clients.iter().any(|(name, _, _)| name == column),
+      "oauth_clients.{column} is dropped"
+    );
+  }
+  assert_udt(&clients, "client_name_enc", "bytea")?;
+  assert_not_null(&clients, "client_name_enc")?;
+  for column in [
     "contacts_enc",
     "request_uris_enc",
     "jwks_uri_enc",
@@ -465,9 +508,12 @@ async fn expand_migration_adds_pii_columns() -> TestResult {
     "tls_client_auth_cert_thumbprint_enc",
   ] {
     assert_udt(&clients, column, "bytea")?;
+    assert_nullable(&clients, column)?;
   }
   assert_udt(&clients, "tls_client_auth_subject_dn_index", "text")?;
   assert_udt(&clients, "tls_client_auth_cert_thumbprint_index", "text")?;
+  assert_nullable(&clients, "tls_client_auth_subject_dn_index")?;
+  assert_nullable(&clients, "tls_client_auth_cert_thumbprint_index")?;
   assert_partial_unique_index(
     &pool,
     "ux_oauth_clients_tls_subject_dn_index",
@@ -482,19 +528,24 @@ async fn expand_migration_adds_pii_columns() -> TestResult {
     "tls_client_auth_cert_thumbprint_index",
   )
   .await?;
-  assert_index_exists(&pool, "oauth_clients", "ux_oauth_clients_tls_subject_dn").await?;
-  assert_index_exists(
+  assert_index_absent(&pool, "oauth_clients", "ux_oauth_clients_tls_subject_dn").await?;
+  assert_index_absent(
     &pool,
     "oauth_clients",
     "ux_oauth_clients_tls_cert_thumbprint",
   )
   .await?;
 
-  // redirect_uris: uri becomes nullable; ciphertext + per-kind blind index add.
+  // redirect_uris: uri dropped; uri_enc/uri_index NOT NULL and indexed.
   let uris = columns_of(&pool, "redirect_uris").await?;
-  assert_nullable(&uris, "uri")?;
+  assert!(
+    !uris.iter().any(|(name, _, _)| name == "uri"),
+    "redirect_uris.uri is dropped"
+  );
   assert_udt(&uris, "uri_enc", "bytea")?;
   assert_udt(&uris, "uri_index", "text")?;
+  assert_not_null(&uris, "uri_enc")?;
+  assert_not_null(&uris, "uri_index")?;
   assert_partial_unique_index(
     &pool,
     "ux_redirect_uris_uri_index_kind",
@@ -502,46 +553,15 @@ async fn expand_migration_adds_pii_columns() -> TestResult {
     "uri_index",
   )
   .await?;
-  assert_constraint_kept(&pool, "redirect_uris", "ux_redirect_uris_uri_kind").await?;
+  assert_constraint_absent(&pool, "redirect_uris", "ux_redirect_uris_uri_kind").await?;
 
-  // Encrypt-only rows (plaintext NULL, ciphertext populated) insert cleanly.
-  sqlx::query(
-    "INSERT INTO users (id, email, email_enc, email_index, password_hash, created_at, updated_at) \
-     VALUES ($1, NULL, $2, $3, $4, now(), now())",
-  )
-  .bind(uuid::Uuid::new_v4())
-  .bind(b"sealed-email".to_vec())
-  .bind("blind-email-index")
-  .bind("$argon2id$v=19$m=19456,t=2,p=1$placeholder")
-  .execute(&pool)
-  .await?;
-
-  sqlx::query(
-    "INSERT INTO redirect_uris (id, uri, uri_enc, uri_index, created_at, updated_at) \
-     VALUES ($1, NULL, $2, $3, now(), now())",
-  )
-  .bind(uuid::Uuid::new_v4())
-  .bind(b"sealed-uri".to_vec())
-  .bind("blind-uri-index")
-  .execute(&pool)
-  .await?;
-
-  sqlx::query(
-    "INSERT INTO oauth_clients \
-       (id, client_id, client_id_issued_at, client_name, client_name_enc, \
-        grant_types, response_types, scope, token_endpoint_auth_method, \
-        created_at, updated_at) \
-     VALUES ($1, $2, now(), NULL, $3, $4, $5, $6, $7, now(), now())",
-  )
-  .bind(uuid::Uuid::new_v4())
-  .bind("pii-expansion-client")
-  .bind(b"sealed-name".to_vec())
-  .bind(vec!["client_credentials".to_owned()])
-  .bind(vec!["token".to_owned()])
-  .bind("")
-  .bind("client_secret_basic")
-  .execute(&pool)
-  .await?;
+  // Citext extension remains and a contract-valid user inserts.
+  let citext: bool =
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname = 'citext')")
+      .fetch_one(&pool)
+      .await?;
+  assert!(citext, "citext extension remains");
+  insert_user(&pool, "blind-final-user").await?;
 
   // Re-running the migrator applies nothing new (a no-op).
   let before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations")
@@ -561,10 +581,10 @@ async fn expand_migration_adds_pii_columns() -> TestResult {
 async fn migration_users_privilege_defaults_are_false() -> TestResult {
   let (_db, pool) = migrated_pool().await?;
 
-  insert_user(&pool, "fresh@x.com").await?;
+  insert_user(&pool, "idx-fresh-defaults").await?;
   let (is_admin, must_change, disabled, totp_enabled): (bool, bool, bool, bool) = sqlx::query_as(
     "SELECT is_admin, must_change_password, disabled, totp_enabled \
-       FROM users WHERE email = 'fresh@x.com'",
+       FROM users WHERE email_index = 'idx-fresh-defaults'",
   )
   .fetch_one(&pool)
   .await?;
@@ -582,11 +602,10 @@ async fn migration_users_redirect_uri_and_attachment_are_unique() -> TestResult 
 
   insert_client(&pool, "client-a").await?;
   let uri_id = uuid::Uuid::new_v4();
-  insert_redirect_uri(&pool, uri_id, "https://app.example/cb").await?;
+  insert_redirect_uri(&pool, uri_id, "idx-redirect-a").await?;
 
-  // The same normalized-exact URI cannot be catalogued twice.
-  let duplicate_uri =
-    insert_redirect_uri(&pool, uuid::Uuid::new_v4(), "https://app.example/cb").await;
+  // The same blind index for the same kind cannot be catalogued twice.
+  let duplicate_uri = insert_redirect_uri(&pool, uuid::Uuid::new_v4(), "idx-redirect-a").await;
   assert_unique_violation(duplicate_uri)?;
 
   // The same URI cannot be attached to a client twice.

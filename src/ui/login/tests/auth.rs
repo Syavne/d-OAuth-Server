@@ -1097,15 +1097,11 @@ async fn login_attempt_success() -> TestResult {
     true,
   )
   .await?;
-  let at_rest = sqlx::query("SELECT email, email_enc FROM users WHERE id = $1")
+  let at_rest = sqlx::query("SELECT email_enc FROM users WHERE id = $1")
     .bind(user.id)
     .fetch_one(&h.pool)
     .await?;
-  let plain: Option<String> = at_rest.try_get("email")?;
   let sealed: Option<Vec<u8>> = at_rest.try_get("email_enc")?;
-  if plain.is_some() {
-    return Err(unexpected("encrypt-only must blank the email plaintext"));
-  }
   if sealed.is_none() {
     return Err(unexpected("the sealed email must be stored"));
   }
@@ -1203,17 +1199,12 @@ async fn logout_redirects_to_registered_uri() -> TestResult {
     true,
   )
   .await?;
-  // The logout path reads the DECRYPTED client row: plaintext is blanked.
-  let at_rest = sqlx::query(
-    "SELECT client_name, client_name_enc FROM oauth_clients WHERE client_id = 'logout-registered'",
-  )
-  .fetch_one(&h.pool)
-  .await?;
-  let plain: Option<String> = at_rest.try_get("client_name")?;
+  // The logout path reads the DECRYPTED client row (stored sealed only).
+  let at_rest =
+    sqlx::query("SELECT client_name_enc FROM oauth_clients WHERE client_id = 'logout-registered'")
+      .fetch_one(&h.pool)
+      .await?;
   let sealed: Option<Vec<u8>> = at_rest.try_get("client_name_enc")?;
-  if plain.is_some() {
-    return Err(unexpected("encrypt-only must blank the client name"));
-  }
   if sealed.is_none() {
     return Err(unexpected("the sealed client name must be stored"));
   }

@@ -2,7 +2,8 @@
 //!
 //! A row is rewritten only when at least one blob names a retired key; both
 //! mTLS blind indexes are then recomputed from the opened exact strings under
-//! the active key. Plaintext columns are never touched.
+//! the active key. The legacy plaintext columns are gone; only the sealed
+//! `_enc`/`_index` columns are touched.
 
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;

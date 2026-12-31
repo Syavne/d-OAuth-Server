@@ -6,6 +6,37 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 While the version stays below `1.0.0`, a minor bump may carry a breaking change.
 
+## [Unreleased]
+
+### Added
+
+- Pre-contract database fixture (`tests/common/mod.rs`) and the
+  `tests/migration_pii_contract.rs` refusal/final-schema suite exercise the
+  contract migration against the exact release-N schema.
+
+### Changed
+
+- Contract release N+1: `migrations/1791590400_pii_contract.sql` locks `users`,
+  `oauth_clients`, and `redirect_uris` in `ACCESS EXCLUSIVE` mode, preflights
+  legacy plaintext rows, missing required ciphertext/blind indexes, unpaired
+  mTLS fields, and below-v3 TOTP blobs, then adds `NOT NULL` to the five
+  required encrypted/indexed columns and drops the legacy plaintext columns,
+  constraints, and indexes. A refusal leaves the schema unchanged. The quiesced
+  cutover is `d-oauth-server pii verify && d-oauth-server migrate`.
+- `pii verify` now reports only the structural checks (`undecryptable`,
+  `totp_below_v3`, `index_mismatch`, `unpaired_mtls`); required presence is
+  enforced by the contracted schema. `pii rotate`, `totp rewrap`, TOTP v1/v2
+  decrypt compatibility, and `citext` remain. The tracked SQLx offline cache
+  is regenerated for the contracted schema.
+
+### Removed
+
+- `pii backfill` (command and module), the `pii verify` plaintext and
+  required-presence counters, and the startup transition guard
+  (`transition_unsafe`, `probe_transition_unsafe`, `src/state/tests_guard.rs`).
+- Legacy plaintext PII columns and their constraints/indexes on `users`,
+  `oauth_clients`, and `redirect_uris` (dropped by the contract migration).
+
 ## [0.1.1] - 2026-12-30
 
 ### Added

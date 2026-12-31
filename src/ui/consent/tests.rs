@@ -676,22 +676,17 @@ fn redirect_host_extraction_and_loopback_detection() -> TestResult {
 }
 
 /// The consent screen renders the DECRYPTED client name: the stored row is
-/// encrypt-only (plaintext blanked), and a corrupt ciphertext fails closed
-/// as `PiiDecrypt` (503) with no plaintext in the error.
+/// encrypt-only, and a corrupt ciphertext fails closed as `PiiDecrypt` (503)
+/// with no plaintext in the error.
 #[tokio::test]
 async fn consent_renders_client_name() -> TestResult {
   let mut h = harness().await?;
   let fx = provision(&mut h).await?;
-  let at_rest = sqlx::query(
-    "SELECT client_name, client_name_enc FROM oauth_clients WHERE client_id = 'consent-client'",
-  )
-  .fetch_one(&h.pool)
-  .await?;
-  let plain: Option<String> = at_rest.try_get("client_name")?;
+  let at_rest =
+    sqlx::query("SELECT client_name_enc FROM oauth_clients WHERE client_id = 'consent-client'")
+      .fetch_one(&h.pool)
+      .await?;
   let sealed: Option<Vec<u8>> = at_rest.try_get("client_name_enc")?;
-  if plain.is_some() {
-    return Err("encrypt-only must blank the client name".into());
-  }
   if sealed.is_none() {
     return Err("the sealed client name must be stored".into());
   }

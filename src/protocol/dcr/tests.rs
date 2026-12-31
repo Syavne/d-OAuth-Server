@@ -413,18 +413,6 @@ async fn dcr_register_round_trip() -> TestResult {
       "request_uris was not sealed with encrypt-only mode".to_owned(),
     ));
   }
-  let plaintext_absent: bool = sqlx::query_scalar(
-    "SELECT client_name IS NULL AND request_uris IS NULL \
-     FROM oauth_clients WHERE client_id = $1",
-  )
-  .bind(&response.client_id)
-  .fetch_one(&harness.pool)
-  .await?;
-  if !plaintext_absent {
-    return Err(TestError::Unexpected(
-      "DCR registration must leave legacy plaintext columns NULL".to_owned(),
-    ));
-  }
   Ok(())
 }
 
